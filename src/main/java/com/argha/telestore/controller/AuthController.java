@@ -43,8 +43,10 @@ public class AuthController {
 	@Value("${app.security.cookie.same-site}")
 	private String cookieSameSite;
 
-	public AuthController(AuthService authService, PasswordResetService passwordResetService,
+	public AuthController(AuthService authService,
+			PasswordResetService passwordResetService,
 			EmailVerificationService emailVerificationService) {
+
 		this.authService = authService;
 		this.passwordResetService = passwordResetService;
 		this.emailVerificationService = emailVerificationService;

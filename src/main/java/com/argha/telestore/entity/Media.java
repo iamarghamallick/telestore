@@ -1,6 +1,7 @@
 package com.argha.telestore.entity;
 
 import lombok.AllArgsConstructor;
+import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
@@ -12,6 +13,7 @@ import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
 
+@Builder
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -23,6 +25,8 @@ public class Media {
     private String id;
 
     private String userId;
+
+    @Builder.Default
     private String folderId = null;
     private String filename;
     private MediaType mediaType;

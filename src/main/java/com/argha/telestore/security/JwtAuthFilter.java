@@ -16,6 +16,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import com.argha.telestore.exception.InvalidAccessTokenException;
 import com.argha.telestore.service.JwtService;
+import com.argha.telestore.service.RedisService;
 
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.MalformedJwtException;
@@ -27,165 +28,182 @@ import java.io.IOException;
 @Component
 public class JwtAuthFilter extends OncePerRequestFilter {
 
-    private final UserDetailsService userDetailsService;
-    private final JwtService jwtService;
-    private final AuthenticationEntryPoint authenticationEntryPoint;
+	private final UserDetailsService userDetailsService;
+	private final JwtService jwtService;
+	private final AuthenticationEntryPoint authenticationEntryPoint;
+	private final RedisService redisService;
 
-    public JwtAuthFilter(UserDetailsService userDetailsService, JwtService jwtService,
-            AuthenticationEntryPoint authenticationEntryPoint) {
-        this.userDetailsService = userDetailsService;
-        this.jwtService = jwtService;
-        this.authenticationEntryPoint = authenticationEntryPoint;
-    }
+	public JwtAuthFilter(UserDetailsService userDetailsService,
+			JwtService jwtService,
+			AuthenticationEntryPoint authenticationEntryPoint,
+			RedisService redisService) {
 
-    @Override
-    protected void doFilterInternal(
-            HttpServletRequest request,
-            HttpServletResponse response,
-            FilterChain filterChain)
-            throws ServletException, IOException {
+		this.userDetailsService = userDetailsService;
+		this.jwtService = jwtService;
+		this.authenticationEntryPoint = authenticationEntryPoint;
+		this.redisService = redisService;
+	}
 
-        String authHeader = request.getHeader("Authorization");
+	@Override
+	protected void doFilterInternal(
+			HttpServletRequest request,
+			HttpServletResponse response,
+			FilterChain filterChain)
+			throws ServletException, IOException {
 
-        // No Authorization header.
-        // Let Spring Security decide whether the endpoint requires authentication.
-        if (authHeader == null) {
-            filterChain.doFilter(request, response);
-            return;
-        }
+		String authHeader = request.getHeader("Authorization");
 
-        // Authorization header exists but is not Bearer.
-        if (!authHeader.startsWith("Bearer ")) {
+		// No Authorization header.
+		// Let Spring Security decide whether the endpoint requires authentication.
+		if (authHeader == null) {
+			filterChain.doFilter(request, response);
+			return;
+		}
 
-            authenticationEntryPoint.commence(
-                    request,
-                    response,
-                    new InvalidAccessTokenException(
-                            "Invalid authorization header"));
+		// Authorization header exists but is not Bearer.
+		if (!authHeader.startsWith("Bearer ")) {
 
-            return;
-        }
+			authenticationEntryPoint.commence(
+					request,
+					response,
+					new InvalidAccessTokenException(
+							"Invalid authorization header"));
 
-        String token = authHeader.substring(7);
+			return;
+		}
 
-        // Empty Bearer token.
-        if (token.isBlank()) {
+		String token = authHeader.substring(7);
 
-            authenticationEntryPoint.commence(
-                    request,
-                    response,
-                    new InvalidAccessTokenException(
-                            "Access token is required"));
+		// Empty Bearer token.
+		if (token.isBlank()) {
 
-            return;
-        }
+			authenticationEntryPoint.commence(
+					request,
+					response,
+					new InvalidAccessTokenException(
+							"Access token is required"));
 
-        try {
+			return;
+		}
 
-            String username = jwtService.extractEmail(token);
+		try {
 
-            if (username == null) {
+			String username = jwtService.extractEmail(token);
+			String userId = jwtService.extractUserId(token);
 
-                authenticationEntryPoint.commence(
-                        request,
-                        response,
-                        new InvalidAccessTokenException(
-                                "Invalid access token"));
+			if (username == null || userId == null) {
 
-                return;
-            }
+				authenticationEntryPoint.commence(
+						request,
+						response,
+						new InvalidAccessTokenException(
+								"Invalid access token"));
 
-            if (SecurityContextHolder.getContext().getAuthentication() == null) {
+				return;
+			}
 
-                UserDetails userDetails = userDetailsService.loadUserByUsername(username);
+			if (!redisService.isValidAccessToken(userId, token)) {
 
-                if (!jwtService.validateToken(token, userDetails)) {
+				authenticationEntryPoint.commence(
+						request,
+						response,
+						new InvalidAccessTokenException(
+								"Invalid access token"));
 
-                    authenticationEntryPoint.commence(
-                            request,
-                            response,
-                            new InvalidAccessTokenException(
-                                    "Invalid access token"));
+				return;
+			}
 
-                    return;
-                }
+			if (SecurityContextHolder.getContext().getAuthentication() == null) {
 
-                UsernamePasswordAuthenticationToken authToken = new UsernamePasswordAuthenticationToken(
-                        userDetails,
-                        null,
-                        userDetails.getAuthorities());
+				UserDetails userDetails = userDetailsService.loadUserByUsername(username);
 
-                authToken.setDetails(
-                        new WebAuthenticationDetailsSource()
-                                .buildDetails(request));
+				if (!jwtService.validateToken(token, userDetails)) {
 
-                SecurityContextHolder
-                        .getContext()
-                        .setAuthentication(authToken);
-            }
+					authenticationEntryPoint.commence(
+							request,
+							response,
+							new InvalidAccessTokenException(
+									"Invalid access token"));
 
-            filterChain.doFilter(request, response);
+					return;
+				}
 
-        } catch (ExpiredJwtException e) {
+				UsernamePasswordAuthenticationToken authToken = new UsernamePasswordAuthenticationToken(
+						userDetails,
+						null,
+						userDetails.getAuthorities());
 
-            SecurityContextHolder.clearContext();
+				authToken.setDetails(
+						new WebAuthenticationDetailsSource()
+								.buildDetails(request));
 
-            authenticationEntryPoint.commence(
-                    request,
-                    response,
-                    new InvalidAccessTokenException(
-                            "Access token has expired"));
+				SecurityContextHolder
+						.getContext()
+						.setAuthentication(authToken);
+			}
 
-        } catch (SignatureException e) {
+			filterChain.doFilter(request, response);
 
-            SecurityContextHolder.clearContext();
+		} catch (ExpiredJwtException e) {
 
-            authenticationEntryPoint.commence(
-                    request,
-                    response,
-                    new InvalidAccessTokenException(
-                            "Invalid access token"));
+			SecurityContextHolder.clearContext();
 
-        } catch (MalformedJwtException e) {
+			authenticationEntryPoint.commence(
+					request,
+					response,
+					new InvalidAccessTokenException(
+							"Access token has expired"));
 
-            SecurityContextHolder.clearContext();
+		} catch (SignatureException e) {
 
-            authenticationEntryPoint.commence(
-                    request,
-                    response,
-                    new InvalidAccessTokenException(
-                            "Invalid access token"));
+			SecurityContextHolder.clearContext();
 
-        } catch (UnsupportedJwtException e) {
+			authenticationEntryPoint.commence(
+					request,
+					response,
+					new InvalidAccessTokenException(
+							"Invalid access token"));
 
-            SecurityContextHolder.clearContext();
+		} catch (MalformedJwtException e) {
 
-            authenticationEntryPoint.commence(
-                    request,
-                    response,
-                    new InvalidAccessTokenException(
-                            "Invalid access token"));
+			SecurityContextHolder.clearContext();
 
-        } catch (IllegalArgumentException e) {
+			authenticationEntryPoint.commence(
+					request,
+					response,
+					new InvalidAccessTokenException(
+							"Invalid access token"));
 
-            SecurityContextHolder.clearContext();
+		} catch (UnsupportedJwtException e) {
 
-            authenticationEntryPoint.commence(
-                    request,
-                    response,
-                    new InvalidAccessTokenException(
-                            "Invalid access token"));
+			SecurityContextHolder.clearContext();
 
-        } catch (UsernameNotFoundException e) {
+			authenticationEntryPoint.commence(
+					request,
+					response,
+					new InvalidAccessTokenException(
+							"Invalid access token"));
 
-            SecurityContextHolder.clearContext();
+		} catch (IllegalArgumentException e) {
 
-            authenticationEntryPoint.commence(
-                    request,
-                    response,
-                    new InvalidAccessTokenException(
-                            "User associated with token no longer exists"));
-        }
-    }
+			SecurityContextHolder.clearContext();
+
+			authenticationEntryPoint.commence(
+					request,
+					response,
+					new InvalidAccessTokenException(
+							"Invalid access token"));
+
+		} catch (UsernameNotFoundException e) {
+
+			SecurityContextHolder.clearContext();
+
+			authenticationEntryPoint.commence(
+					request,
+					response,
+					new InvalidAccessTokenException(
+							"User associated with token no longer exists"));
+		}
+	}
 
 }

@@ -24,6 +24,7 @@ import com.argha.telestore.repository.RefreshTokenRepository;
 import com.argha.telestore.repository.UserRepository;
 import com.argha.telestore.service.AuthService;
 import com.argha.telestore.service.EmailVerificationService;
+import com.argha.telestore.service.RedisService;
 
 @Service
 public class AuthServiceImpl implements AuthService {
@@ -34,17 +35,23 @@ public class AuthServiceImpl implements AuthService {
     private final AuthenticationManager authenticationManager;
     private final JwtServiceImpl jwtService;
     private final EmailVerificationService emailVerificationService;
+    private final RedisService redisService;
 
-    public AuthServiceImpl(RefreshTokenRepository refreshTokenRepo, UserRepository userRepo,
+    public AuthServiceImpl(RefreshTokenRepository refreshTokenRepo,
+            UserRepository userRepo,
             PasswordEncoder passwordEncoder,
-            AuthenticationManager authenticationManager, JwtServiceImpl jwtService,
-            EmailVerificationService emailVerificationService) {
+            AuthenticationManager authenticationManager,
+            JwtServiceImpl jwtService,
+            EmailVerificationService emailVerificationService,
+            RedisService redisService) {
+
         this.refreshTokenRepo = refreshTokenRepo;
         this.userRepo = userRepo;
         this.passwordEncoder = passwordEncoder;
         this.authenticationManager = authenticationManager;
         this.jwtService = jwtService;
         this.emailVerificationService = emailVerificationService;
+        this.redisService = redisService;
     }
 
     public User register(RegisterRequest request) {
@@ -92,7 +99,7 @@ public class AuthServiceImpl implements AuthService {
             throw new InvalidCredentialsException("Invalid credentials!");
         }
 
-        String token = jwtService.generateToken(
+        String accessToken = jwtService.generateToken(
                 user.getId(),
                 user.getEmail());
 
@@ -108,7 +115,9 @@ public class AuthServiceImpl implements AuthService {
 
         RefreshToken savedRefreshToken = refreshTokenRepo.save(refreshToken);
 
-        return new AuthResponse(token, savedRefreshToken.getToken());
+        redisService.saveAccessToken(user.getId(), accessToken);
+
+        return new AuthResponse(accessToken, savedRefreshToken.getToken());
     }
 
     public AuthResponse refresh(String oldRefreshToken) {
@@ -129,7 +138,7 @@ public class AuthServiceImpl implements AuthService {
         User user = userRepo.findById(savedRefreshToken.getUserId())
                 .orElseThrow(() -> new UserNotFoundException("User not found"));
 
-        String token = jwtService.generateToken(
+        String accessToken = jwtService.generateToken(
                 user.getId(),
                 user.getEmail());
         String refreshTokenStr = jwtService.generateRefreshToken();
@@ -144,7 +153,9 @@ public class AuthServiceImpl implements AuthService {
 
         RefreshToken newRefreshToken = refreshTokenRepo.save(refreshToken);
 
-        return new AuthResponse(token, newRefreshToken.getToken());
+        redisService.saveAccessToken(user.getId(), accessToken);
+
+        return new AuthResponse(accessToken, newRefreshToken.getToken());
     }
 
     public void logout(String refreshToken) {
@@ -152,8 +163,8 @@ public class AuthServiceImpl implements AuthService {
             return new InvalidAccessTokenException("Invalid refresh token. Please login again.");
         });
 
-        savedRefreshToken.setRevoked(true);
+        refreshTokenRepo.deleteByUserId(savedRefreshToken.getUserId());
 
-        refreshTokenRepo.save(savedRefreshToken);
+        redisService.deleteAccessToken(savedRefreshToken.getUserId());
     }
 }

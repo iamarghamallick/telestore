@@ -8,7 +8,6 @@ import java.time.LocalDateTime;
 import java.util.Base64;
 
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import com.argha.telestore.entity.EmailVerificationToken;
 import com.argha.telestore.entity.User;
