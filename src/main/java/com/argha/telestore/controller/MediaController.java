@@ -54,6 +54,7 @@ public class MediaController {
             @RequestParam(required = false) String q,
             @RequestParam(required = false) String type,
             @RequestParam(required = false) String folderId,
+            @RequestParam(defaultValue = "false") boolean allFolders,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(defaultValue = "createdAt") String sortBy,
@@ -69,6 +70,7 @@ public class MediaController {
                 q,
                 type,
                 folderId,
+                allFolders,
                 page,
                 size,
                 sortBy,
@@ -123,6 +125,13 @@ public class MediaController {
         return ResponseEntity.ok(updatedMedia);
     }
 
+    @PostMapping("/{id}/trash")
+    public ResponseEntity<Void> moveToTrash(@PathVariable String id,
+            @org.springframework.security.core.annotation.AuthenticationPrincipal CustomUserDetails user) {
+        mediaService.deleteFile(user.getUserId(), id);
+        return ResponseEntity.noContent().build();
+    }
+
     @DeleteMapping("/{id}")
     public ResponseEntity<ApiResponse> deleteFile(@PathVariable String id) {
 
@@ -133,7 +142,7 @@ public class MediaController {
 
         mediaService.deleteFile(userId, id);
 
-        ApiResponse response = new ApiResponse(204, ApiResponseCode.SUCCESS, "File deleted successfully");
+        ApiResponse response = new ApiResponse(204, ApiResponseCode.SUCCESS, "File moved to Trash");
 
         return ResponseEntity.status(HttpStatus.NO_CONTENT).body(response);
     }

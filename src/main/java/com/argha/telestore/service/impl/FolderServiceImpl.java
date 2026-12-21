@@ -11,28 +11,38 @@ import com.argha.telestore.entity.Folder;
 import com.argha.telestore.exception.FolderNotFoundException;
 import com.argha.telestore.repository.FolderRepository;
 import com.argha.telestore.service.FolderService;
+import com.argha.telestore.service.TrashService;
+import com.argha.telestore.service.DriveTransactions;
 
 @Service
 public class FolderServiceImpl implements FolderService {
 
     private final FolderRepository folderRepo;
 
-    public FolderServiceImpl(FolderRepository folderRepo) {
+    private final TrashService trash;
+    private final DriveTransactions transactions;
+
+    public FolderServiceImpl(FolderRepository folderRepo, TrashService trash, DriveTransactions transactions) {
         this.folderRepo = folderRepo;
+        this.trash = trash;
+        this.transactions = transactions;
     }
 
     public Folder createFolder(String userId, CreateFolderRequest request) {
+        return transactions.write(() -> create(userId, request));
+    }
+
+    private Folder create(String userId, CreateFolderRequest request) {
         String name = request.getName().trim();
         String parentFolderId = request.getParentFolderId();
 
         if (parentFolderId != null && !parentFolderId.isBlank()) {
-            folderRepo.findByUserIdAndId(userId, parentFolderId)
-                    .orElseThrow(() -> new FolderNotFoundException("Parent folder not found"));
+            transactions.requireParent(userId, parentFolderId);
         } else {
             parentFolderId = null;
         }
 
-        if (folderRepo.existsByUserIdAndParentFolderIdAndName(userId, parentFolderId, name)) {
+        if (folderRepo.existsByUserIdAndParentFolderIdAndNameAndTrashIdIsNull(userId, parentFolderId, name)) {
             throw new RuntimeException("A folder with this name already exists");
         }
 
@@ -47,16 +57,16 @@ public class FolderServiceImpl implements FolderService {
     }
 
     public List<Folder> getAllFolders(String userId) {
-        return folderRepo.findByUserId(userId);
+        return folderRepo.findByUserIdAndTrashIdIsNull(userId);
     }
 
     public Folder getFolder(String userId, String id) {
-        return folderRepo.findByUserIdAndId(userId, id)
+        return folderRepo.findByUserIdAndIdAndTrashIdIsNull(userId, id)
                 .orElseThrow(() -> new FolderNotFoundException("Folder not found"));
     }
 
     public List<Folder> getChildFolders(String userId, String parentFolderId) {
-        return folderRepo.findByUserIdAndParentFolderId(userId, parentFolderId);
+        return folderRepo.findByUserIdAndParentFolderIdAndTrashIdIsNull(userId, parentFolderId);
     }
 
     public Folder updateFolder(
@@ -64,6 +74,10 @@ public class FolderServiceImpl implements FolderService {
             String id,
             UpdateFolderRequest request) {
 
+        return transactions.write(() -> update(userId, id, request));
+    }
+
+    private Folder update(String userId, String id, UpdateFolderRequest request) {
         Folder folder = getFolder(userId, id);
 
         String newName = request.getName();
@@ -73,7 +87,7 @@ public class FolderServiceImpl implements FolderService {
         if (newParentFolderId != null) {
 
             // Make sure destination belongs to this user
-            getFolder(userId, newParentFolderId);
+            transactions.requireParent(userId, newParentFolderId);
 
             // Prevent circular hierarchy
             if (isDescendant(userId, folder.getId(), newParentFolderId)) {
@@ -91,7 +105,7 @@ public class FolderServiceImpl implements FolderService {
 
         if (nameChanged || parentChanged) {
 
-            if (folderRepo.existsByUserIdAndParentFolderIdAndName(
+            if (folderRepo.existsByUserIdAndParentFolderIdAndNameAndTrashIdIsNull(
                     userId,
                     newParentFolderId,
                     newName)) {
@@ -109,11 +123,11 @@ public class FolderServiceImpl implements FolderService {
     }
 
     public void deleteFolder(String userId, String id) {
-        folderRepo.deleteByUserIdAndId(userId, id);
+        trash.moveFolder(userId, id);
     }
 
     public boolean existFolder(String userId, String folderId) {
-        return folderId == null || folderRepo.existsByUserIdAndId(userId, folderId);
+        return folderId == null || folderRepo.existsByUserIdAndIdAndTrashIdIsNull(userId, folderId);
     }
 
     private boolean isDescendant(

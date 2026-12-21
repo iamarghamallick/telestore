@@ -8,6 +8,10 @@ import com.argha.telestore.entity.TelegramMedia;
 import com.argha.telestore.exception.FolderNotFoundException;
 import com.argha.telestore.repository.MediaRepository;
 import com.argha.telestore.service.MediaService;
+import com.argha.telestore.service.TrashService;
+import com.argha.telestore.service.DriveTransactions;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -32,9 +36,13 @@ public class MediaServiceImpl implements MediaService {
     private final MongoTemplate mongoTemplate;
     private final TelegramServiceImpl telegramService;
     private final FolderServiceImpl folderService;
+    private final TrashService trash;
+    private final DriveTransactions transactions;
 
     public MediaServiceImpl(MediaRepository mediaRepo, MongoTemplate mongoTemplate, TelegramServiceImpl telegramService,
-            FolderServiceImpl folderService) {
+            FolderServiceImpl folderService, TrashService trash, DriveTransactions transactions) {
+        this.trash = trash;
+        this.transactions = transactions;
         this.mediaRepo = mediaRepo;
         this.mongoTemplate = mongoTemplate;
         this.telegramService = telegramService;
@@ -43,13 +51,25 @@ public class MediaServiceImpl implements MediaService {
 
     public Media upload(String userId, MultipartFile file, String folderId) throws IOException {
 
+        if (!folderService.existFolder(userId, folderId)) throw new FolderNotFoundException("Folder not found");
+        Media media = prepareUpload(userId, file, folderId);
+        return transactions.write(() -> {
+            // An upload that finished after its destination was trashed stays in My Drive.
+            media.setFolderId(transactions.touchParent(userId, folderId) ? folderId : null);
+            return mediaRepo.save(media);
+        });
+    }
+
+    // Perform the external upload outside transactions. Shared writes recheck permission
+    // in the transaction before attaching the returned file to the owner's drive.
+    public Media prepareUpload(String userId, MultipartFile file, String folderId) throws IOException {
         TelegramMedia telegramMedia = telegramService.uploadDocument(file);
 
         Media media = new Media();
 
         media.setUserId(userId);
         media.setFilename(file.getOriginalFilename());
-        media.setFolderId(folderService.existFolder(userId, folderId) ? folderId : null);
+        media.setFolderId(folderId);
         media.setMimeType(file.getContentType());
         media.setSize(file.getSize());
         media.setExtension(getExtension(file.getOriginalFilename()));
@@ -58,25 +78,21 @@ public class MediaServiceImpl implements MediaService {
         media.setCreatedAt(Instant.now());
         media.setUpdatedAt(Instant.now());
 
-        mediaRepo.save(media);
-
         return media;
     }
 
     public List<Media> getAllMedia(String userId) {
-        return mediaRepo.findAllByUserId(userId);
+        return mediaRepo.findAllByUserIdAndTrashIdIsNull(userId);
     }
 
     public Media getById(String userId, String id) {
-        return mediaRepo.findByUserIdAndId(userId, id).orElse(null);
+        return mediaRepo.findByUserIdAndIdAndTrashIdIsNull(userId, id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "File not found"));
     }
 
     public byte[] download(String userId, String mediaId) {
 
-        Media media = mediaRepo
-                .findByUserIdAndId(userId, mediaId)
-                .orElseThrow(() -> new RuntimeException(
-                        "Media not found"));
+        Media media = getById(userId, mediaId);
 
         TelegramMedia telegramMedia = media.getMedia();
 
@@ -101,21 +117,22 @@ public class MediaServiceImpl implements MediaService {
     }
 
     public void deleteFile(String userId, String id) {
-        mediaRepo.deleteByUserIdAndId(userId, id);
+        trash.moveFile(userId, id);
     }
 
     public Media updateMedia(String userId, String id, UpdateMediaRequest request) {
-        Media media = mediaRepo.findByUserIdAndId(userId, id)
-                .orElseThrow(() -> new RuntimeException("Media not found"));
+        return transactions.write(() -> update(userId, id, request));
+    }
+
+    private Media update(String userId, String id, UpdateMediaRequest request) {
+        Media media = getById(userId, id);
 
         if (request.getFilename() != null) {
             media.setFilename(request.getFilename().concat(".").concat(media.getExtension()));
         }
 
         String folderId = request.getFolderId();
-        if (!folderService.existFolder(userId, folderId)) {
-            throw new FolderNotFoundException("Folder not found");
-        }
+        transactions.requireParent(userId, folderId);
 
         media.setFolderId(folderId);
         media.setUpdatedAt(Instant.now());
@@ -129,6 +146,7 @@ public class MediaServiceImpl implements MediaService {
             String q,
             String type,
             String folderId,
+            boolean allFolders,
             int page,
             int size,
             String sortBy,
@@ -139,7 +157,7 @@ public class MediaServiceImpl implements MediaService {
         // IMPORTANT: Only get media belonging to this user
         query.addCriteria(
                 Criteria.where("userId")
-                        .is(userId));
+                        .is(userId).and("trashId").is(null));
 
         // Search by name
         if (q != null && !q.isBlank()) {
@@ -158,7 +176,7 @@ public class MediaServiceImpl implements MediaService {
         if (folderId != null && !folderId.isBlank()) {
             query.addCriteria(
                     Criteria.where("folderId").is(folderId));
-        } else {
+        } else if (!allFolders) {
             query.addCriteria(
                     Criteria.where("folderId").is(null));
         }
@@ -171,7 +189,7 @@ public class MediaServiceImpl implements MediaService {
                 ? Sort.Direction.DESC
                 : Sort.Direction.ASC;
 
-        query.with(Sort.by(direction, sortBy));
+        query.with(Sort.by(direction, sortBy, "_id"));
 
         // Pagination
         Pageable pageable = PageRequest.of(page, size);

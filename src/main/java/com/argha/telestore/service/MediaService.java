@@ -28,6 +28,7 @@ public interface MediaService {
             String q,
             String type,
             String folderId,
+            boolean allFolders,
             int page,
             int size,
             String sortBy,

@@ -27,6 +27,16 @@ public class EmailServiceImpl implements EmailService {
     }
 
     @Override
+    public void sendShareEmail(String email, String text) {
+        SimpleMailMessage message = new SimpleMailMessage();
+        message.setFrom(from);
+        message.setTo(email);
+        message.setSubject("Shared with you on TeleStore");
+        message.setText(text);
+        mailSender.send(message);
+    }
+
+    @Override
     public void sendPasswordResetEmail(String email, String token) {
         String resetUrl = frontendUrl + "/reset-password?token=" + token;
 

@@ -212,6 +212,15 @@ public class EmailServiceBrevo implements EmailService {
         }
     }
 
+    @Override
+    public void sendShareEmail(String email, String message) {
+        restClient.post().uri("/smtp/email").contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("sender", Map.of("email", from, "name", "TeleStore"),
+                        "to", List.of(Map.of("email", email)),
+                        "subject", "Shared with you on TeleStore", "textContent", message))
+                .retrieve().toBodilessEntity();
+    }
+
     private record BrevoResponse(String messageId) {
     }
 }

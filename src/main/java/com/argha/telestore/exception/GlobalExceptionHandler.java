@@ -27,6 +27,19 @@ import java.util.stream.Collectors;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
+        @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
+        public ResponseEntity<ApiResponse> handleStatus(org.springframework.web.server.ResponseStatusException ex) {
+                int status = ex.getStatusCode().value();
+                return ResponseEntity.status(status).body(new ApiResponse(status,
+                                switch (status) {
+                                        case 400 -> ApiResponseCode.INVALID_REQUEST;
+                                        case 403 -> ApiResponseCode.ACCESS_DENIED;
+                                        case 404 -> ApiResponseCode.RESOURCE_NOT_FOUND;
+                                        default -> ApiResponseCode.DATA_CONFLICT;
+                                },
+                                ex.getReason()));
+        }
+
         @ExceptionHandler(MethodArgumentTypeMismatchException.class)
         public ResponseEntity<ApiResponse> handleConstraintViolation(
                         MethodArgumentTypeMismatchException ex) {

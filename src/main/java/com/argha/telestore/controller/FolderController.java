@@ -92,6 +92,13 @@ public class FolderController {
         return ResponseEntity.ok(folderService.updateFolder(userId, id, request));
     }
 
+    @PostMapping("/{id}/trash")
+    public ResponseEntity<Void> moveToTrash(@PathVariable String id,
+            @org.springframework.security.core.annotation.AuthenticationPrincipal CustomUserDetails user) {
+        folderService.deleteFolder(user.getUserId(), id);
+        return ResponseEntity.noContent().build();
+    }
+
     @DeleteMapping("{id}")
     public ResponseEntity<ApiResponse> deleteFolder(@PathVariable String id) {
 
@@ -102,7 +109,7 @@ public class FolderController {
 
         folderService.deleteFolder(userId, id);
 
-        ApiResponse response = new ApiResponse(204, ApiResponseCode.SUCCESS, "Folder deleted successfully");
+        ApiResponse response = new ApiResponse(204, ApiResponseCode.SUCCESS, "Folder moved to Trash");
 
         return ResponseEntity.status(HttpStatus.NO_CONTENT).body(response);
     }

@@ -26,6 +26,16 @@ public class EmailServiceResend implements EmailService {
     }
 
     @Override
+    public void sendShareEmail(String email, String message) {
+        try {
+            resend.emails().send(CreateEmailOptions.builder().from(from).to(email)
+                    .subject("Shared with you on TeleStore").text(message).build());
+        } catch (ResendException ex) {
+            throw new IllegalStateException("Could not deliver sharing notification", ex);
+        }
+    }
+
+    @Override
     public void sendPasswordResetEmail(String email, String token) {
         String resetUrl = frontendUrl
                 + "/reset-password?token="

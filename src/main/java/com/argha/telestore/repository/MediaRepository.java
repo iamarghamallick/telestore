@@ -9,10 +9,8 @@ import org.springframework.data.mongodb.repository.MongoRepository;
 
 public interface MediaRepository extends MongoRepository<Media, String> {
 
-    List<Media> findAllByUserId(String userId);
+    List<Media> findAllByUserIdAndTrashIdIsNull(String userId);
 
-    Optional<Media> findByUserIdAndId(String userId, String id);
-
-    void deleteByUserIdAndId(String userId, String id);
+    Optional<Media> findByUserIdAndIdAndTrashIdIsNull(String userId, String id);
 
 }

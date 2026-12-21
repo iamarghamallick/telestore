@@ -22,6 +22,13 @@ public class Folder {
     private String id;
 
     private String userId;
+
+    private String trashId;
+    private Instant trashExpiresAt;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    private Sharing sharing;
     private String name;
 
     @Indexed

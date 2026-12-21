@@ -26,6 +26,13 @@ public class Media {
 
     private String userId;
 
+    private String trashId;
+    private Instant trashExpiresAt;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    private Sharing sharing;
+
     @Builder.Default
     private String folderId = null;
     private String filename;

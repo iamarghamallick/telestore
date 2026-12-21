@@ -5,6 +5,7 @@ import com.argha.telestore.dto.telegram.TelegramDocument;
 import com.argha.telestore.dto.telegram.TelegramFile;
 import com.argha.telestore.dto.telegram.TelegramResponse;
 import com.argha.telestore.entity.TelegramMedia;
+import com.argha.telestore.entity.Media;
 import com.argha.telestore.service.TelegramService;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -20,6 +21,9 @@ import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 @Service
 public class TelegramServiceImpl implements TelegramService {
@@ -39,6 +43,25 @@ public class TelegramServiceImpl implements TelegramService {
 
     public JsonNode getBotInfo() {
         return telegramClient.get().uri("/getMe").retrieve().body(JsonNode.class);
+    }
+
+    // Telegram may retain messages older than 48 hours. Only attempt deletion for messages
+    // from our configured storage chat, after the corresponding database deletion commits.
+    public void removeMessages(List<Media> candidates) {
+        List<Long> ids = candidates.stream().map(Media::getMedia).filter(Objects::nonNull)
+                .filter(pointer -> chatId.equals(String.valueOf(pointer.getChatId())))
+                .map(TelegramMedia::getMessageId).filter(Objects::nonNull).distinct().toList();
+        for (int start = 0; start < ids.size(); start += 100) {
+            try {
+                telegramClient.post().uri("/deleteMessages")
+                        .body(Map.of("chat_id", chatId, "message_ids", ids.subList(start, Math.min(start + 100, ids.size()))))
+                        .retrieve().toBodilessEntity();
+            } catch (org.springframework.web.client.RestClientException ex) {
+                // Avoid logging the request URL, which includes the bot token.
+                System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                        "Telegram could not remove a batch of messages after permanent deletion");
+            }
+        }
     }
 
     public TelegramMedia uploadDocument(MultipartFile file)

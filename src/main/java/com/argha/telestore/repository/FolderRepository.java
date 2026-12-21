@@ -9,16 +9,14 @@ import com.argha.telestore.entity.Folder;
 
 public interface FolderRepository extends MongoRepository<Folder, String> {
 
-    Optional<Folder> findByUserIdAndId(String userId, String parentFoderId);
+    Optional<Folder> findByUserIdAndIdAndTrashIdIsNull(String userId, String id);
 
-    boolean existsByUserIdAndParentFolderIdAndName(String userId, String parentFolderId, String name);
+    boolean existsByUserIdAndParentFolderIdAndNameAndTrashIdIsNull(String userId, String parentFolderId, String name);
 
-    List<Folder> findByUserId(String userId);
+    List<Folder> findByUserIdAndTrashIdIsNull(String userId);
 
-    List<Folder> findByUserIdAndParentFolderId(String userId, String parentFolderId);
+    List<Folder> findByUserIdAndParentFolderIdAndTrashIdIsNull(String userId, String parentFolderId);
 
-    void deleteByUserIdAndId(String userId, String id);
-
-    boolean existsByUserIdAndId(String userId, String folderId);
+    boolean existsByUserIdAndIdAndTrashIdIsNull(String userId, String folderId);
 
 }
