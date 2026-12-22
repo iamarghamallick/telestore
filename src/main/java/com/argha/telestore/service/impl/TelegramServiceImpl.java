@@ -12,11 +12,14 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
+import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.JsonNode;
 
@@ -91,6 +94,8 @@ public class TelegramServiceImpl implements TelegramService {
         MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
 
         body.add("chat_id", chatId);
+        // Keep the original drive file even when Telegram recognizes the media format.
+        body.add("disable_content_type_detection", "true");
         body.add("document", resource);
 
         TelegramResponse<TelegramMessage> response = telegramClient
@@ -103,43 +108,19 @@ public class TelegramServiceImpl implements TelegramService {
                         new ParameterizedTypeReference<TelegramResponse<TelegramMessage>>() {
                         });
 
-        if (response == null || !response.isOk()) {
-            throw new RuntimeException(
-                    "Telegram upload failed: " +
-                            (response != null
-                                    ? response.getDescription()
-                                    : "Empty response"));
+        if (response == null || !response.isOk() || response.getResult() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Telegram did not confirm the upload.");
         }
-
         TelegramMessage message = response.getResult();
-
-        if (message == null) {
-            throw new RuntimeException(
-                    "Telegram returned no message");
+        TelegramDocument attachment = message.getDocument();
+        if (message.getMessageId() == null || attachment == null
+                || !StringUtils.hasText(attachment.getFileId())
+                || !StringUtils.hasText(attachment.getFileUniqueId())) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "Telegram returned incomplete file information. The upload could not be saved.");
         }
-
-        TelegramDocument document = message.getDocument();
-
-        if (document == null) {
-            throw new RuntimeException(
-                    "Telegram returned no document");
-        }
-
-        System.out.println("Message ID: " + message.getMessageId());
-        System.out.println("File ID: " + document.getFileId());
-        System.out.println("Unique ID: " + document.getFileUniqueId());
-        System.out.println("File name: " + document.getFileName());
-        System.out.println("File size: " + document.getFileSize());
-        System.out.println("MIME type: " + document.getMimeType());
-
-        TelegramMedia telegramMedia = new TelegramMedia();
-
-        telegramMedia.setChatId(Long.parseLong(chatId));
-        telegramMedia.setMessageId(message.getMessageId());
-        telegramMedia.setFileId(document.getFileId());
-        telegramMedia.setFileUniqueId(document.getFileUniqueId());
-
-        return telegramMedia;
+        return new TelegramMedia(Long.parseLong(chatId), message.getMessageId(),
+                attachment.getFileId(), attachment.getFileUniqueId());
     }
 
     public TelegramFile getFile(String fileId) {

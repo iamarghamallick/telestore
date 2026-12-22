@@ -32,5 +32,6 @@ public interface MediaService {
             int page,
             int size,
             String sortBy,
-            String sortDir);
+            String sortDir,
+            String library);
 }

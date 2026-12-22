@@ -23,6 +23,10 @@ public class Folder {
 
     private String userId;
 
+    // Missing on older documents. Explicit false takes precedence over a browser import.
+    private Boolean starred;
+    private Instant lastOpenedAt;
+
     private String trashId;
     private Instant trashExpiresAt;
 

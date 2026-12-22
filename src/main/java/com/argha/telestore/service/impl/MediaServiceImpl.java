@@ -8,6 +8,7 @@ import com.argha.telestore.entity.TelegramMedia;
 import com.argha.telestore.exception.FolderNotFoundException;
 import com.argha.telestore.repository.MediaRepository;
 import com.argha.telestore.service.MediaService;
+import com.argha.telestore.service.LibraryService;
 import com.argha.telestore.service.TrashService;
 import com.argha.telestore.service.DriveTransactions;
 import org.springframework.http.HttpStatus;
@@ -150,7 +151,8 @@ public class MediaServiceImpl implements MediaService {
             int page,
             int size,
             String sortBy,
-            String sortDir) {
+            String sortDir,
+            String library) {
 
         Query query = new Query();
 
@@ -172,8 +174,14 @@ public class MediaServiceImpl implements MediaService {
                     Criteria.where("mediaType").is(type));
         }
 
-        // Filter by folder
-        if (folderId != null && !folderId.isBlank()) {
+        // Library views span the entire drive, including nested items.
+        if (library != null) {
+            query.addCriteria(LibraryService.filter(library));
+            if ("recent".equals(library)) {
+                sortBy = "lastOpenedAt";
+                sortDir = "desc";
+            }
+        } else if (folderId != null && !folderId.isBlank()) {
             query.addCriteria(
                     Criteria.where("folderId").is(folderId));
         } else if (!allFolders) {

@@ -2,6 +2,8 @@ package com.argha.telestore;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import java.net.ServerSocket;
 import java.nio.file.Path;
@@ -22,6 +24,7 @@ import org.springframework.data.mongodb.repository.support.MongoRepositoryFactor
 import org.springframework.web.server.ResponseStatusException;
 
 import com.argha.telestore.config.TrashConfig;
+import com.argha.telestore.config.LibraryConfig;
 import com.argha.telestore.entity.Folder;
 import com.argha.telestore.entity.Media;
 import com.argha.telestore.entity.TrashEntry;
@@ -30,7 +33,10 @@ import com.argha.telestore.entity.Sharing.Role;
 import com.argha.telestore.entity.TelegramMedia;
 import com.argha.telestore.service.EmailService;
 import com.argha.telestore.service.SharingService;
+import com.argha.telestore.service.LibraryService;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
 import com.argha.telestore.repository.FolderRepository;
 import com.argha.telestore.repository.MediaRepository;
 import com.argha.telestore.service.DriveTransactions;
@@ -54,6 +60,7 @@ class TrashIntegrationTest {
     private TrashService trash;
     private TelegramServiceImpl telegram;
     private SharingService shares;
+    private LibraryService library;
     private EmailService emails;
     private Instant now;
 
@@ -95,7 +102,9 @@ class TrashIntegrationTest {
     void setup(TestInfo info) throws Exception {
         db = new MongoTemplate(client, info.getTestMethod().orElseThrow().getName());
         new TrashConfig().trashIndexes(db).afterPropertiesSet();
+        new LibraryConfig().libraryIndexes(db).afterPropertiesSet();
         now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        library = new LibraryService(db, Clock.fixed(now, ZoneOffset.UTC));
         var repo = new MongoRepositoryFactory(db);
         var folderRepo = repo.getRepository(FolderRepository.class);
         var fileRepo = repo.getRepository(MediaRepository.class);
@@ -130,7 +139,215 @@ class TrashIntegrationTest {
     }
 
     private List<Media> visible() {
-        return files.searchMedia("alice", null, null, null, true, 0, 100, "createdAt", "desc").getContent();
+        return files.searchMedia("alice", null, null, null, true, 0, 100, "createdAt", "desc", null).getContent();
+    }
+
+    @Test
+    void mp3AndMp4UploadsReachMongoAndDownloadUsingOriginalIds() throws Exception {
+        String folderId = folder("Media", null).getId();
+        var repository = new MongoRepositoryFactory(db).getRepository(MediaRepository.class);
+        byte[] bytes = {1, 2, 3};
+        for (String ext : List.of("mp3", "mp4")) {
+            boolean audio = ext.equals("mp3");
+            String field = audio ? "audio" : "video";
+            String mime = audio ? "audio/mpeg" : "video/mp4";
+            String filename = "take.2026." + ext;
+            String path = "files/file." + ext;
+            String parent = audio ? null : folderId;
+            var builder = RestClient.builder().baseUrl("https://telegram.test");
+            var server = MockRestServiceServer.bindTo(builder).build();
+            var client = builder.build();
+            var transport = new TelegramServiceImpl(client, client, "-1001234567890");
+            var uploads = new MediaServiceImpl(repository, db, transport, folders, trash, new DriveTransactions(db));
+
+            server.expect(requestTo("https://telegram.test/sendDocument"))
+                    .andRespond(withSuccess("""
+                            {"ok":true,"result":{"message_id":42,"%s":{"file_id":"original-%s",
+                                "file_unique_id":"unique-%s","duration":30,"mime_type":"%s"}}}
+                            """.formatted(field, ext, ext, mime), org.springframework.http.MediaType.APPLICATION_JSON));
+            server.expect(requestTo("https://telegram.test/getFile?file_id=original-" + ext))
+                    .andRespond(withSuccess("""
+                            {"ok":true,"result":{"file_path":"%s"}}
+                            """.formatted(path), org.springframework.http.MediaType.APPLICATION_JSON));
+            server.expect(requestTo("https://telegram.test/" + path))
+                    .andRespond(withSuccess(bytes, org.springframework.http.MediaType.APPLICATION_OCTET_STREAM));
+
+            var source = new MockMultipartFile("file", filename, mime, bytes);
+            Media uploaded = uploads.upload("alice", source, parent);
+            Media saved = files.getById("alice", uploaded.getId());
+            assertEquals(filename, saved.getFilename());
+            assertEquals(ext, saved.getExtension());
+            assertEquals(mime, saved.getMimeType());
+            assertEquals(audio ? "AUDIO" : "VIDEO", saved.getMediaType().name());
+            assertEquals(parent, saved.getFolderId());
+            assertEquals(new TelegramMedia(-1001234567890L, 42L, "original-" + ext, "unique-" + ext), saved.getMedia());
+            assertArrayEquals(bytes, uploads.download("alice", saved.getId()));
+            server.verify();
+        }
+        assertEquals(2, visible().size());
+    }
+
+    @Test
+    void libraryIsPrivateAndSurvivesTrashRestore() {
+        String parent = folder("Projects", null).getId();
+        String child = folder("Design", parent).getId();
+        String id = file("alice", child).getId();
+        String other = file("bob", null).getId();
+        library.star("alice", "file", id, true);
+        library.star("alice", "file", id, true);
+        library.star("alice", "folder", child, true);
+        library.opened("alice", "folder", child);
+        library.opened("alice", "file", id);
+        library.star("bob", "file", other, true);
+
+        var secondDevice = new LibraryService(db, Clock.systemUTC());
+        assertEquals(List.of(child), secondDevice.folders("alice", "starred").stream().map(Folder::getId).toList());
+        assertTrue(secondDevice.folders("bob", "recent").isEmpty());
+        assertEquals(List.of(id), libraryFiles("starred"));
+        assertEquals(List.of(id), libraryFiles("recent"));
+        assertThrows(ResponseStatusException.class, () -> secondDevice.star("bob", "file", id, false));
+        assertThrows(ResponseStatusException.class, () -> secondDevice.opened("bob", "folder", child));
+        assertThrows(ResponseStatusException.class, () -> secondDevice.opened("alice", "folder", id));
+        assertThrows(ResponseStatusException.class, () -> libraryFiles("unknown"));
+
+        folders.deleteFolder("alice", parent);
+        assertTrue(libraryFiles("starred").isEmpty());
+        assertTrue(secondDevice.folders("alice", "recent").isEmpty());
+        assertThrows(ResponseStatusException.class, () -> secondDevice.star("alice", "folder", child, false));
+        assertThrows(ResponseStatusException.class, () -> secondDevice.opened("alice", "file", id));
+        trash.restore("alice", trash.list("alice").getFirst().id());
+        assertEquals(List.of(id), libraryFiles("recent"));
+        assertEquals(child, library.folders("alice", "starred").getFirst().getId());
+        secondDevice.star("alice", "file", id, false);
+        assertTrue(libraryFiles("starred").isEmpty());
+        assertEquals(List.of(id), libraryFiles("recent"));
+    }
+
+    private List<String> libraryFiles(String section) {
+        return files.searchMedia("alice", null, null, null, false, 0, 20, "filename", "asc", section)
+                .map(Media::getId).getContent();
+    }
+
+    @Test
+    void recentUsesServerTimeAndMergesEachBrowsersHistoryOnlyOnce() {
+        String parent = folder("Old", null).getId();
+        String first = file("alice", null).getId();
+        String second = file("alice", parent).getId();
+        String third = file("alice", null).getId();
+        String other = file("bob", null).getId();
+        library.opened("alice", "file", third);
+        List<String> legacy = List.of("file:" + first, "folder:" + parent, "file:" + second,
+                "file:" + third, "file:" + other);
+        assertThrows(ResponseStatusException.class, () -> library.importLegacy("bob", "alice", legacy, legacy));
+        library.importLegacy("alice", "alice", legacy, legacy);
+        assertEquals(List.of(third, first, second), libraryFiles("recent"));
+        assertEquals(parent, library.folders("alice", "starred").getFirst().getId());
+        assertEquals(parent, library.folders("alice", "recent").getFirst().getId());
+        assertNull(files.getById("bob", other).getStarred());
+        assertNull(files.getById("bob", other).getLastOpenedAt());
+        library.star("alice", "file", first, false);
+        library.star("alice", "folder", parent, false);
+        var later = new LibraryService(db, Clock.fixed(now.plusSeconds(1), ZoneOffset.UTC));
+        later.opened("alice", "file", second);
+        library.opened("alice", "file", second);
+        later.importLegacy("alice", "alice", legacy, legacy);
+        assertEquals(List.of(second, third, first), libraryFiles("recent"));
+        assertEquals(now.plusSeconds(1), files.getById("alice", second).getLastOpenedAt());
+        assertFalse(libraryFiles("starred").contains(first));
+        assertTrue(library.folders("alice", "starred").isEmpty());
+        var page = files.searchMedia("alice", "notes", null, null, false, 1, 1, "size", "asc", "recent");
+        assertEquals(3, page.getTotalElements());
+        assertEquals(third, page.getContent().getFirst().getId());
+    }
+
+    @Test
+    void sharedStarsAndHistoryBelongOnlyToTheRecipient() {
+        String id = file("alice", null).getId();
+        shares.grant("alice", "file", id, "bob@example.test", Role.VIEWER, false);
+        shares.grant("alice", "file", id, "carol@example.test", Role.EDITOR, false);
+        library.opened("alice", "file", id);
+        library.star("alice", "file", id, true);
+        var before = shares.received("bob").items().getFirst();
+        assertFalse(before.starred());
+        assertNull(before.lastOpenedAt());
+        shares.star("bob", "file", id, true);
+        shares.star("bob", "file", id, true);
+        assertTrue(shares.saved("bob", "recent").items().isEmpty());
+        shares.opened("bob", "file", id);
+        var otherDevice = new SharingService(db, new DriveTransactions(db), files, emails,
+                Clock.fixed(now.plusSeconds(5), ZoneOffset.UTC), "https://example.test");
+        var saved = otherDevice.saved("bob", "starred").items();
+        assertEquals(1, saved.size());
+        assertEquals(id, saved.getFirst().id());
+        assertEquals(Role.VIEWER, saved.getFirst().role());
+        assertEquals(now, saved.getFirst().lastOpenedAt());
+        assertTrue(otherDevice.received("bob").items().getFirst().starred());
+        assertTrue(shares.saved("carol", "starred").items().isEmpty());
+        assertNull(shares.received("carol").items().getFirst().lastOpenedAt());
+        otherDevice.opened("carol", "file", id);
+        shares.opened("carol", "file", id);
+        assertEquals(now.plusSeconds(5), shares.saved("carol", "recent").items().getFirst().lastOpenedAt());
+        otherDevice.star("bob", "file", id, false);
+        assertTrue(shares.saved("bob", "starred").items().isEmpty());
+        assertFalse(shares.saved("bob", "recent").items().getFirst().starred());
+        assertTrue(files.getById("alice", id).getStarred());
+        assertEquals(now, files.getById("alice", id).getLastOpenedAt());
+        assertThrows(ResponseStatusException.class, () -> shares.star("alice", "file", id, true));
+        assertThrows(ResponseStatusException.class, () -> shares.saved("bob", "invalid"));
+
+        String token = shares.link("alice", "file", id, Role.EDITOR).link().token();
+        assertNull(shares.browse(null, token, null).current().lastOpenedAt());
+        assertFalse(shares.browse(null, token, null).current().starred());
+        shares.revoke("alice", "file", id, "bob");
+        assertThrows(ResponseStatusException.class, () -> shares.opened("bob", "file", id));
+        assertThrows(ResponseStatusException.class, () -> shares.star("bob", "file", id, true));
+        assertTrue(shares.saved("bob", "recent").items().isEmpty());
+        assertEquals(1, shares.saved("carol", "recent").items().size());
+    }
+
+    @Test
+    void sharedLibraryRechecksAncestryTrashAndEffectiveRole() {
+        String root = folder("Project", null).getId();
+        String nested = folder("Design", root).getId();
+        String id = file("alice", nested).getId();
+        shares.grant("alice", "folder", root, "bob@example.test", Role.EDITOR, false);
+        shares.star("bob", "folder", nested, true);
+        shares.star("bob", "file", id, true);
+        shares.opened("bob", "folder", nested);
+        var later = new SharingService(db, new DriveTransactions(db), files, emails,
+                Clock.fixed(now.plusSeconds(2), ZoneOffset.UTC), "https://example.test");
+        later.opened("bob", "file", id);
+        later.opened("bob", "file", id);
+        assertEquals(List.of(id, nested), shares.saved("bob", "recent").items().stream()
+                .map(SharingService.Item::id).toList());
+        assertTrue(shares.browse("bob", null, root).items().getFirst().starred());
+        assertTrue(shares.browse("bob", null, nested).current().starred());
+        assertTrue(shares.browse("bob", null, nested).items().getFirst().starred());
+        assertTrue(library.folders("alice", "starred").isEmpty());
+        assertTrue(libraryFiles("recent").isEmpty());
+        assertThrows(ResponseStatusException.class, () -> shares.star("carol", "folder", nested, true));
+        assertThrows(ResponseStatusException.class, () -> shares.opened("bob", "file", nested));
+        shares.grant("alice", "file", id, "bob@example.test", Role.VIEWER, false);
+        assertEquals(Role.EDITOR, shares.saved("bob", "recent").items().getFirst().role());
+        shares.rename("bob", null, "folder", nested, "Art");
+        assertEquals("Art", shares.saved("bob", "starred").items().getFirst().name());
+        folders.deleteFolder("alice", root);
+        assertTrue(shares.saved("bob", "recent").items().isEmpty());
+        assertTrue(shares.saved("bob", "starred").items().isEmpty());
+        assertThrows(ResponseStatusException.class, () -> shares.opened("bob", "folder", nested));
+        trash.restore("alice", trash.list("alice").getFirst().id());
+        assertEquals(2, shares.saved("bob", "starred").items().size());
+        db.updateFirst(org.springframework.data.mongodb.core.query.Query.query(
+                org.springframework.data.mongodb.core.query.Criteria.where("_id").is(nested)),
+                new org.springframework.data.mongodb.core.query.Update().unset("parentFolderId"), Folder.class);
+        var remaining = shares.saved("bob", "starred").items();
+        assertEquals(1, remaining.size());
+        assertEquals(Role.VIEWER, remaining.getFirst().role());
+        assertEquals(id, remaining.getFirst().id());
+        assertThrows(ResponseStatusException.class, () -> shares.star("bob", "folder", nested, false));
+        shares.revoke("alice", "file", id, "bob");
+        assertTrue(shares.saved("bob", "recent").items().isEmpty());
+        assertTrue(shares.saved("bob", "starred").items().isEmpty());
     }
 
     @Test

@@ -15,10 +15,12 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.domain.Sort.Direction;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.index.Index;
@@ -31,6 +33,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.argha.telestore.entity.Folder;
 import com.argha.telestore.entity.Media;
 import com.argha.telestore.entity.MediaType;
+import com.argha.telestore.entity.SharedActivity;
 import com.argha.telestore.entity.Sharing;
 import com.argha.telestore.entity.Sharing.*;
 import com.argha.telestore.entity.User;
@@ -62,7 +65,14 @@ public class SharingService {
 
     // Shared responses never include Telegram pointers, unrelated ancestors, link tokens or recipient lists.
     public record Item(String kind, String id, String name, String owner, Role role, Instant sharedAt,
-            Instant updatedAt, Long size, String mimeType, String extension, MediaType mediaType) {}
+            Instant updatedAt, Long size, String mimeType, String extension, MediaType mediaType,
+            boolean starred, Instant lastOpenedAt) {
+        Item withActivity(SharedActivity entry) {
+            if (entry == null) return this;
+            return new Item(kind, id, name, owner, role, sharedAt, updatedAt, size, mimeType, extension,
+                    mediaType, entry.starred(), entry.lastOpenedAt());
+        }
+    }
     public record Listing(Item current, List<Item> items) {}
     public record GrantResult(Sharing sharing, boolean notificationFailed) {}
     public record Download(String filename, byte[] content) {}
@@ -83,7 +93,7 @@ public class SharingService {
         Item item(String ownerName, Role role, Instant sharedAt) {
             return new Item(kind, id, name, ownerName, role, sharedAt, updatedAt, file == null ? null : file.getSize(),
                     file == null ? null : file.getMimeType(), file == null ? null : file.getExtension(),
-                    file == null ? null : file.getMediaType());
+                    file == null ? null : file.getMediaType(), false, null);
         }
     }
 
@@ -183,6 +193,11 @@ public class SharingService {
     // revokes inherited access. A public link never borrows the signed-in user's grants.
     private Access resolve(String user, String token, String kind, String id, boolean write) {
         Resource target = find(kind, query(where("_id").is(id)));
+        return resolve(user, token, target, write, idOfParent -> owned(target.owner(), "folder", idOfParent));
+    }
+
+    private Access resolve(String user, String token, Resource target, boolean write,
+            Function<String, Resource> parent) {
         Resource cursor = target;
         Role effective = null;
         var visited = new HashSet<String>();
@@ -202,7 +217,8 @@ public class SharingService {
             }
             if (cursor.parent() == null) break;
             if (!visited.add(cursor.parent())) throw missing();
-            cursor = owned(target.owner(), "folder", cursor.parent());
+            cursor = parent.apply(cursor.parent());
+            if (cursor == null || !target.owner().equals(cursor.owner())) throw missing();
         }
         if (effective == null) throw missing();
         if (write && (user == null || effective != Role.EDITOR)) throw forbidden();
@@ -214,6 +230,80 @@ public class SharingService {
 
     private static ResponseStatusException forbidden() {
         return new ResponseStatusException(FORBIDDEN, "Editor access is required.");
+    }
+
+    public void star(String user, String kind, String id, boolean starred) {
+        record(user, kind, id, new Update().set("starred", starred));
+    }
+
+    public void opened(String user, String kind, String id) {
+        record(user, kind, id, new Update().max("lastOpenedAt", clock.instant()).setOnInsert("starred", false));
+    }
+
+    private void record(String user, String kind, String id, Update change) {
+        // A viewer can change their own preferences. Neither the owner's document
+        // nor its modification date is written. A public link alone is insufficient.
+        resolve(user, null, kind, id, false);
+        var key = SharedActivity.key(user, kind, id);
+        db.upsert(query(where("_id").is(key)), change.setOnInsert("userId", user)
+                .setOnInsert("kind", kind).setOnInsert("itemId", id), SharedActivity.class);
+    }
+
+    private Listing personalized(String user, Item current, List<Item> items) {
+        var keys = new ArrayList<String>();
+        if (current != null) keys.add(SharedActivity.key(user, current.kind(), current.id()));
+        for (Item item : items) keys.add(SharedActivity.key(user, item.kind(), item.id()));
+        if (keys.isEmpty()) return new Listing(current, items);
+        var entries = new HashMap<String, SharedActivity>();
+        db.find(query(where("_id").in(keys).and("userId").is(user)), SharedActivity.class)
+                .forEach(entry -> entries.put(entry.id(), entry));
+        Function<Item, Item> decorate = item ->
+                item.withActivity(entries.get(SharedActivity.key(user, item.kind(), item.id())));
+        return new Listing(current == null ? null : decorate.apply(current), items.stream().map(decorate).toList());
+    }
+
+    public Listing saved(String user, String section) {
+        Query q = query(where("userId").is(user)).addCriteria(LibraryService.filter(section));
+        boolean recent = "recent".equals(section);
+        if (recent) q.with(Sort.by(Direction.DESC, "lastOpenedAt", "_id"));
+        var items = new ArrayList<Item>();
+        var names = new HashMap<String, String>();
+        var folders = new HashMap<String, Resource>();
+        // Resolve only referenced files and their paths. Filter unavailable entries
+        // before applying the limit, so old revocations cannot crowd out Recent.
+        try (var stream = db.stream(q, SharedActivity.class)) {
+            var cursor = stream.iterator();
+            while (cursor.hasNext() && (!recent || items.size() < 60)) {
+                var batch = new ArrayList<SharedActivity>();
+                var folderIds = new ArrayList<String>();
+                var fileIds = new ArrayList<String>();
+                while (cursor.hasNext() && batch.size() < 100) {
+                    var entry = cursor.next();
+                    batch.add(entry);
+                    ("folder".equals(entry.kind()) ? folderIds : fileIds).add(entry.itemId());
+                }
+                var files = new HashMap<String, Resource>();
+                if (!folderIds.isEmpty()) db.find(query(where("_id").in(folderIds).and("trashId").is(null)), Folder.class)
+                        .forEach(folder -> folders.put(folder.getId(), Resource.of(folder)));
+                if (!fileIds.isEmpty()) db.find(query(where("_id").in(fileIds).and("trashId").is(null)), Media.class)
+                        .forEach(file -> files.put(file.getId(), Resource.of(file)));
+                for (var entry : batch) {
+                    Resource item = ("folder".equals(entry.kind()) ? folders : files).get(entry.itemId());
+                    if (item == null) continue;
+                    try {
+                        var access = resolve(user, null, item, false, parentId ->
+                                folders.computeIfAbsent(parentId, id -> owned(item.owner(), "folder", id)));
+                        String name = names.computeIfAbsent(item.owner(), this::ownerName);
+                        items.add(item.item(name, access.role(), null).withActivity(entry));
+                        if (recent && items.size() == 60) break;
+                    } catch (ResponseStatusException ex) {
+                        if (ex.getStatusCode() != NOT_FOUND) throw ex;
+                    }
+                }
+            }
+        }
+        if (!recent) items.sort(Comparator.comparing(Item::name, String.CASE_INSENSITIVE_ORDER));
+        return new Listing(null, items);
     }
 
     public Listing received(String user) {
@@ -229,7 +319,7 @@ public class SharingService {
                 role = resolve(user, null, resource.kind(), resource.id(), false).role();
             return resource.item(names.computeIfAbsent(resource.owner(), this::ownerName), role, person.sharedAt());
         }).sorted(Comparator.comparing(Item::sharedAt).reversed()).toList();
-        return new Listing(null, items);
+        return personalized(user, null, items);
     }
 
     public Listing browse(String user, String token, String folderId) {
@@ -260,7 +350,8 @@ public class SharingService {
             Role role = direct != null && direct.role() == Role.EDITOR ? Role.EDITOR : access.role();
             return child.item(name, role, null);
         }).toList();
-        return new Listing(parent.item(name, access.role(), null), items);
+        Item current = parent.item(name, access.role(), null);
+        return token == null ? personalized(user, current, items) : new Listing(current, items);
     }
 
     public Download download(String user, String token, String id) {
