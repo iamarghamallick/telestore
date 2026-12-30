@@ -8,12 +8,15 @@ import org.springframework.web.client.RestClient;
 @Configuration
 public class TelegramConfig {
 
+    @Value("${telegram.api-base-url:https://api.telegram.org}")
+    private String apiBase;
+
     @Bean("telegramRestClient")
     public RestClient telegramRestClient(
             @Value("${telegram.bot-token}") String botToken) {
 
         return RestClient.builder()
-                .baseUrl("https://api.telegram.org/bot" + botToken)
+                .baseUrl(apiBase + "/bot" + botToken)
                 .build();
     }
 
@@ -22,7 +25,7 @@ public class TelegramConfig {
             @Value("${telegram.bot-token}") String botToken) {
 
         return RestClient.builder()
-                .baseUrl("https://api.telegram.org/file/bot" + botToken)
+                .baseUrl(apiBase + "/file/bot" + botToken)
                 .build();
     }
 }

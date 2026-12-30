@@ -354,6 +354,18 @@ public class SharingService {
         return token == null ? personalized(user, current, items) : new Listing(current, items);
     }
 
+    public void stream(String user, String token, String id, jakarta.servlet.http.HttpServletResponse response)
+            throws IOException {
+        Resource resource = resolve(user, token, "file", id, false).item();
+        Media file = resource.file();
+        response.setHeader("Content-Disposition", org.springframework.http.ContentDisposition.attachment()
+                .filename(file.getFilename().replaceAll("[\\p{Cntrl}]", "_"), java.nio.charset.StandardCharsets.UTF_8)
+                .build().toString());
+        response.setContentType("application/octet-stream");
+        response.setContentLengthLong(file.getSize());
+        media.writeContent(file, response.getOutputStream());
+    }
+
     public Download download(String user, String token, String id) {
         Resource file = resolve(user, token, "file", id, false).item();
         return new Download(file.name(), media.download(file.owner(), file.id()));
@@ -415,7 +427,7 @@ public class SharingService {
                 uploaded.setFilename(name);
                 db.insert(uploaded);
             } else {
-                update(target, new Update().set("media", uploaded.getMedia()).set("size", uploaded.getSize())
+                update(target, new Update().set("media", uploaded.getMedia()).set("additionalParts",uploaded.getAdditionalParts()).set("size", uploaded.getSize())
                         .set("mediaType", uploaded.getMediaType()).set("mimeType", uploaded.getMimeType())
                         .set("extension", uploaded.getExtension()).set("updatedAt", clock.instant()));
             }

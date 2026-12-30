@@ -57,6 +57,10 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(
                         auth -> auth
+                                .requestMatchers(org.springframework.http.HttpMethod.GET,
+                                        "/api/vault/sharing/link/*", "/api/vault/sharing/link/*/*").permitAll()
+                                .requestMatchers(org.springframework.http.HttpMethod.PATCH,
+                                        "/api/vault/sharing/link/*/*").permitAll()
                                 .requestMatchers(org.springframework.http.HttpMethod.GET, "/api/shared/public",
                                         "/api/shared/public/*/download").permitAll()
                                 .requestMatchers(

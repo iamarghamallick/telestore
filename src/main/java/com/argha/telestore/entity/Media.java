@@ -46,6 +46,15 @@ public class Media {
     private String extension;
     private TelegramMedia media;
 
+    // The first part stays in media so single-document Drive records remain compatible.
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private java.util.List<TelegramMedia> additionalParts;
+
+    public java.util.stream.Stream<TelegramMedia> documents() {
+        return java.util.stream.Stream.concat(java.util.stream.Stream.ofNullable(media),
+                additionalParts == null ? java.util.stream.Stream.empty() : additionalParts.stream());
+    }
+
     @CreatedDate
     private Instant createdAt;
 

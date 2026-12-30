@@ -64,7 +64,26 @@ public class MediaServiceImpl implements MediaService {
     // Perform the external upload outside transactions. Shared writes recheck permission
     // in the transaction before attaching the returned file to the owner's drive.
     public Media prepareUpload(String userId, MultipartFile file, String folderId) throws IOException {
-        TelegramMedia telegramMedia = telegramService.uploadDocument(file);
+        // Keep each new Drive document downloadable through the hosted Bot API.
+        int chunk=com.argha.telestore.service.VaultChunks.CHUNK;
+        var docs=new java.util.ArrayList<TelegramMedia>();
+        if(file.getSize()<=20_000_000) docs.add(telegramService.uploadDocument(file));
+        else {
+            if(file.getSize()>(long)chunk*16384) throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE);
+            try(var input=file.getInputStream()) {
+                long remaining=file.getSize();
+                while(remaining>0) {
+                    int size=(int)Math.min(remaining,chunk);
+                    byte[] bytes=input.readNBytes(size);
+                    if(bytes.length!=size) throw new java.io.EOFException();
+                    docs.add(telegramService.uploadBytes("drive.bin",bytes));
+                    remaining-=size;
+                }
+            } catch(IOException | RuntimeException e) {
+                telegramService.removeMessages(docs.stream().map(d->Media.builder().media(d).build()).toList());
+                throw e;
+            }
+        }
 
         Media media = new Media();
 
@@ -75,7 +94,8 @@ public class MediaServiceImpl implements MediaService {
         media.setSize(file.getSize());
         media.setExtension(getExtension(file.getOriginalFilename()));
         media.setMediaType(determineMediaType(file.getContentType()));
-        media.setMedia(telegramMedia);
+        media.setMedia(docs.getFirst());
+        if(docs.size()>1) media.setAdditionalParts(List.copyOf(docs.subList(1,docs.size())));
         media.setCreatedAt(Instant.now());
         media.setUpdatedAt(Instant.now());
 
@@ -95,6 +115,13 @@ public class MediaServiceImpl implements MediaService {
 
         Media media = getById(userId, mediaId);
 
+        if (media.getAdditionalParts() != null || Long.valueOf(0).equals(media.getSize())) {
+            if (media.getSize() > 20_000_000) throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE);
+            var out = new java.io.ByteArrayOutputStream();
+            try { writeContent(media, out); }
+            catch (IOException error) { throw new ResponseStatusException(HttpStatus.BAD_GATEWAY); }
+            return out.toByteArray();
+        }
         TelegramMedia telegramMedia = media.getMedia();
 
         if (telegramMedia == null ||
@@ -115,6 +142,26 @@ public class MediaServiceImpl implements MediaService {
 
         // Step 2: Download actual file
         return telegramService.downloadFile(telegramFile.getFilePath());
+    }
+
+    public void writeContent(Media file, java.io.OutputStream output) throws IOException {
+        long remaining = file.getSize();
+        for (var it = file.documents().iterator(); it.hasNext();) {
+            var remote = telegramService.getFile(it.next().getFileId());
+            if(file.getAdditionalParts()==null && remaining>20_000_000) {
+                while(remaining>0) {
+                    int length=(int)Math.min(remaining,com.argha.telestore.service.VaultChunks.CHUNK);
+                    output.write(telegramService.downloadPart(remote.getFilePath(),file.getSize()-remaining,length,file.getSize()));
+                    remaining-=length;
+                }
+                continue;
+            }
+            byte[] data = telegramService.downloadFile(remote.getFilePath());
+            if (data == null || data.length > remaining) throw new IOException("Invalid Drive part");
+            output.write(data);
+            remaining -= data.length;
+        }
+        if (remaining != 0) throw new IOException("Incomplete Drive file");
     }
 
     public void deleteFile(String userId, String id) {
@@ -212,7 +259,7 @@ public class MediaServiceImpl implements MediaService {
                 total);
     }
 
-    private String getExtension(String filename) {
+    public static String getExtension(String filename) {
 
         if (filename == null || filename.isBlank()) {
             return "";
@@ -229,7 +276,7 @@ public class MediaServiceImpl implements MediaService {
                 .toLowerCase();
     }
 
-    private MediaType determineMediaType(String contentType) {
+    public static MediaType determineMediaType(String contentType) {
 
         if (contentType == null) {
             return MediaType.OTHER;

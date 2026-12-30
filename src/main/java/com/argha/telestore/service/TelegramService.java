@@ -14,6 +14,8 @@ public interface TelegramService {
 
     TelegramMedia uploadDocument(MultipartFile file) throws IOException;
 
+    void removeMessages(java.util.List<com.argha.telestore.entity.Media> candidates);
+
     TelegramFile getFile(String fileId);
 
     byte[] downloadFile(String filePath);

@@ -34,6 +34,8 @@ public class TelegramServiceImpl implements TelegramService {
     private final RestClient telegramClient;
     private final RestClient telegramFileClient;
     private final String chatId;
+    @org.springframework.beans.factory.annotation.Value("${telegram.local-files-root:}")
+    private String localRoot = "";
 
     public TelegramServiceImpl(@Qualifier("telegramRestClient") RestClient telegramClient,
             @Qualifier("telegramFileClient") RestClient telegramFileClient,
@@ -51,7 +53,7 @@ public class TelegramServiceImpl implements TelegramService {
     // Telegram may retain messages older than 48 hours. Only attempt deletion for messages
     // from our configured storage chat, after the corresponding database deletion commits.
     public void removeMessages(List<Media> candidates) {
-        List<Long> ids = candidates.stream().map(Media::getMedia).filter(Objects::nonNull)
+        List<Long> ids = candidates.stream().flatMap(Media::documents).filter(Objects::nonNull)
                 .filter(pointer -> chatId.equals(String.valueOf(pointer.getChatId())))
                 .map(TelegramMedia::getMessageId).filter(Objects::nonNull).distinct().toList();
         for (int start = 0; start < ids.size(); start += 100) {
@@ -64,6 +66,20 @@ public class TelegramServiceImpl implements TelegramService {
                 System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
                         "Telegram could not remove a batch of messages after permanent deletion");
             }
+        }
+    }
+
+    // The batch API skips missing messages. A vault move needs per-message confirmation.
+    public boolean deleteOriginal(Long chat, Long message) {
+        if (chat == null || message == null || !chatId.equals(chat.toString())) return false;
+        try {
+            JsonNode reply = telegramClient.post().uri("/deleteMessage")
+                    .body(Map.of("chat_id", chatId, "message_id", message))
+                    .retrieve().body(JsonNode.class);
+            return reply != null && reply.path("ok").asBoolean() && reply.path("result").asBoolean();
+        } catch (org.springframework.web.client.RestClientException ex) {
+            // The URL includes a bot token. Keep the cleanup record and never log the URL.
+            return false;
         }
     }
 
@@ -80,8 +96,10 @@ public class TelegramServiceImpl implements TelegramService {
             filename = "file";
         }
 
-        byte[] fileBytes = file.getBytes();
+        return uploadBytes(filename,file.getBytes());
+    }
 
+    public TelegramMedia uploadBytes(String filename,byte[] fileBytes) {
         String finalFilename = filename;
         ByteArrayResource resource = new ByteArrayResource(fileBytes) {
 
@@ -149,7 +167,57 @@ public class TelegramServiceImpl implements TelegramService {
         return response.getResult();
     }
 
+    // A storage gateway may ignore Range. Skip on its stream without buffering the entire document.
+    public byte[] downloadPart(String path,long offset,int length,long total) {
+        if(!localRoot.isBlank() && java.nio.file.Path.of(path).isAbsolute())
+            return localBytes(path,offset,length,total);
+        long end=offset+length-1;
+        return telegramFileClient.get().uri("/"+path)
+                .header("Range","bytes="+offset+"-"+end)
+                .exchange((request,response)->{
+                    int status=response.getStatusCode().value();
+                    var input=response.getBody();
+                    if(status==206) {
+                        String expected="bytes "+offset+"-"+end+"/"+total;
+                        if(!expected.equals(response.getHeaders().getFirst("Content-Range")))
+                            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+                    } else if(status==200) {
+                        long actual=response.getHeaders().getContentLength();
+                        if(actual>=0 && actual!=total) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+                        input.skipNBytes(offset);
+                    } else throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+                    byte[] result=input.readNBytes(length);
+                    if(result.length!=length || ((status==206 || end+1==total) && input.read()!=-1))
+                        throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+                    return result;
+                });
+    }
+
+    private byte[] localBytes(String path,long offset,int length,long total) {
+        try {
+            var root=java.nio.file.Path.of(localRoot).toRealPath();
+            var file=java.nio.file.Path.of(path).toRealPath();
+            if(!file.startsWith(root) || !java.nio.file.Files.isRegularFile(file))
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+            try(var input=java.nio.channels.FileChannel.open(file,java.nio.file.StandardOpenOption.READ)) {
+                if(total>=0 && input.size()!=total) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+                if(length<0) {
+                    if(input.size()>20_000_000) throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE);
+                    length=(int)input.size();
+                }
+                input.position(offset);
+                var data=java.nio.ByteBuffer.allocate(length);
+                while(data.hasRemaining()) if(input.read(data)<0) throw new java.io.EOFException();
+                return data.array();
+            }
+        } catch(IOException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+        }
+    }
+
     public byte[] downloadFile(String filePath) {
+        if(!localRoot.isBlank() && java.nio.file.Path.of(filePath).isAbsolute())
+            return localBytes(filePath,0,-1,-1);
 
         return telegramFileClient
                 .get()

@@ -126,7 +126,7 @@ public class TrashService {
             TrashEntry entry = claim(userId, id);
             // Only recent messages are eligible for removal through Telegram's Bot API.
             Query eligible = batch(userId, id).addCriteria(where("createdAt").gt(clock.instant().minus(Duration.ofDays(2))));
-            eligible.fields().include("media.chatId", "media.messageId");
+            eligible.fields().include("media.chatId", "media.messageId", "additionalParts.chatId", "additionalParts.messageId");
             List<Media> candidates = db.find(eligible, Media.class);
             db.remove(batch(userId, id), Media.class);
             if (entry.kind().equals("folder")) db.remove(batch(userId, id), Folder.class);

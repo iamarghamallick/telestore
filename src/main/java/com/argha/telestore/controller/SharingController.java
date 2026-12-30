@@ -1,12 +1,7 @@
 package com.argha.telestore.controller;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 
-import org.springframework.http.ContentDisposition;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -75,8 +70,9 @@ public class SharingController {
     }
 
     @GetMapping("/shared/files/{id}/download")
-    public ResponseEntity<byte[]> download(@AuthenticationPrincipal CustomUserDetails user, @PathVariable String id) {
-        return attachment(sharing.download(user.getUserId(), null, id));
+    public void download(@AuthenticationPrincipal CustomUserDetails user, @PathVariable String id,
+            jakarta.servlet.http.HttpServletResponse response) throws IOException {
+        sharing.stream(user.getUserId(), null, id, response);
     }
 
     @GetMapping("/shared/public")
@@ -85,16 +81,9 @@ public class SharingController {
     }
 
     @GetMapping("/shared/public/{id}/download")
-    public ResponseEntity<byte[]> downloadLink(@RequestHeader(TOKEN) String token, @PathVariable String id) {
-        return attachment(sharing.download(null, token, id));
-    }
-
-    private ResponseEntity<byte[]> attachment(Download file) {
-        String safeName = file.filename().replaceAll("[\\p{Cntrl}]", "_");
-        return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
-                        .filename(safeName, StandardCharsets.UTF_8).build().toString())
-                .body(file.content());
+    public void downloadLink(@RequestHeader(TOKEN) String token, @PathVariable String id,
+            jakarta.servlet.http.HttpServletResponse response) throws IOException {
+        sharing.stream(null, token, id, response);
     }
 
     @PatchMapping("/shared/{kind}/{id}")

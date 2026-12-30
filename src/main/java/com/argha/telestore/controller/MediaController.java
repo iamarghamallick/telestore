@@ -93,7 +93,7 @@ public class MediaController {
     }
 
     @GetMapping("/{id}/download")
-    public ResponseEntity<byte[]> download(@PathVariable String id) {
+    public void download(@PathVariable String id, jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
 
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         CustomUserDetails userDetails = (CustomUserDetails) authentication.getPrincipal();
@@ -102,17 +102,12 @@ public class MediaController {
 
         Media media = mediaService.getById(userId, id);
 
-        byte[] file = mediaService.download(userId, id);
-
-        return ResponseEntity.ok()
-                .header(
-                        HttpHeaders.CONTENT_DISPOSITION,
-                        "attachment; filename=\"" + media.getFilename() + "\"")
-                .contentType(
-                        MediaType.parseMediaType(
-                                media.getMimeType()))
-                .contentLength(file.length)
-                .body(file);
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, org.springframework.http.ContentDisposition
+                .attachment().filename(media.getFilename().replaceAll("[\\p{Cntrl}]", "_"),
+                        java.nio.charset.StandardCharsets.UTF_8).build().toString());
+        response.setContentType(media.getMimeType() == null ? "application/octet-stream" : media.getMimeType());
+        response.setContentLengthLong(media.getSize());
+        mediaService.writeContent(media, response.getOutputStream());
     }
 
     @PatchMapping("/{id}")

@@ -19,6 +19,8 @@ public interface MediaService {
 
     byte[] download(String userId, String mediaId);
 
+    void writeContent(Media file, java.io.OutputStream output) throws IOException;
+
     void deleteFile(String userId, String id);
 
     Media updateMedia(String userId, String id, UpdateMediaRequest request);
