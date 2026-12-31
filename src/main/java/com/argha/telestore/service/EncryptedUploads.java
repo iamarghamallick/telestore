@@ -52,7 +52,7 @@ public class EncryptedUploads {
         return owner+":"+file;
     }
 
-    private static void validate(Entry e) {
+    static void validate(Entry e) {
         if(e==null || e.wrappedKey()==null || e.wrappedKey().length()!=80
                 || e.metadata()==null || e.metadata().length()>8192)
             throw new ResponseStatusException(BAD_REQUEST);
@@ -174,10 +174,16 @@ public class EncryptedUploads {
         });
     }
 
+    // Legacy Mongo ObjectIds use 24 hex digits. Preserve their Drive IDs across conversions.
+    static String cryptoId(String file) {
+        if(file!=null && file.matches("[0-9a-f]{24}")) return file+"00000000";
+        if(!VaultService.validId(file)) throw new ResponseStatusException(BAD_REQUEST);
+        return file;
+    }
+
     private Query readable(String owner,String file) {
-        key(owner,file);
         return query(where("_id").is(file).and("userId").is(owner).and("trashId").is(null)
-                .and("encryption.fileId").is(file));
+                .and("encryption.fileId").is(cryptoId(file)));
     }
 
     public static final int MAX_THUMBNAIL = 2_000_000;

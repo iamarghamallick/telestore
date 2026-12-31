@@ -275,7 +275,7 @@ public class VaultMoves {
     public State state(String owner) {
         var b=db.findById(owner,Batch.class);
         return new State(db.find(query(where("owner").is(owner)),Directory.class).stream().map(Directory::folder).toList(),
-                db.find(query(where("owner").is(owner)),Cleanup.class).stream().map(Cleanup::id).toList(),
+                db.find(query(where("owner").is(owner).and("_id").not().regex("^drive-")),Cleanup.class).stream().map(Cleanup::id).toList(),
                 b==null?null:new Resume(b.batch(),b.selection()));
     }
 
