@@ -204,8 +204,12 @@ public class EncryptedUploads {
     }
 
     public byte[] download(String owner,String file,int index) {
+        return readPart(readable(owner,file),index);
+    }
+
+    // The sharing path supplies a grant-constrained query for every part, including seeks.
+    byte[] readPart(Query q,int index) {
         if(index<0 || index>=VaultChunks.LIMIT) throw new ResponseStatusException(BAD_REQUEST);
-        Query q=readable(owner,file);
         q.fields().include("size").slice("additionalParts",index,1);
         var item=db.findOne(q,Media.class);
         if(item==null || item.getAdditionalParts()==null || item.getAdditionalParts().isEmpty())

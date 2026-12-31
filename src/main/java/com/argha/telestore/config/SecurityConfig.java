@@ -58,6 +58,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(
                         auth -> auth
                                 .requestMatchers(org.springframework.http.HttpMethod.GET,
+                                        "/api/account-encryption/sharing/link/*", "/api/account-encryption/sharing/link/*/*",
                                         "/api/vault/sharing/link/*", "/api/vault/sharing/link/*/*").permitAll()
                                 .requestMatchers(org.springframework.http.HttpMethod.PATCH,
                                         "/api/vault/sharing/link/*/*").permitAll()

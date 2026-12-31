@@ -50,6 +50,13 @@ public class Media {
     public record Encryption(String keyId, String fileId, String metadata, String wrappedKey) {}
     private Encryption encryption;
 
+    public record EncryptedGrant(String grantId, String recipient, String email, String keyBox,
+                                 String bundle, String tokenHash, String ownerBox) {}
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    private java.util.List<EncryptedGrant> encryptedGrants;
+
     // Removed with its parent. Never inline thumbnails in Drive or sharing responses.
     @com.fasterxml.jackson.annotation.JsonIgnore
     @lombok.ToString.Exclude

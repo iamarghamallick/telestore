@@ -243,6 +243,7 @@ public class DriveConversions {
             }
             media.setEncryptedThumbnail(null);
             media.setSharing(null);
+            media.setEncryptedGrants(null);
             if(ticket.encrypt()) {
                 var e=job.entry();
                 media.setEncryption(new Media.Encryption(ticket.keyId(),e.fileId(),e.metadata(),e.wrappedKey()));

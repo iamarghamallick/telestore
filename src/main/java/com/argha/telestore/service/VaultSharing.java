@@ -60,7 +60,7 @@ public class VaultSharing {
         db.insert(new Directory(user, identity));
     }
 
-    private User recipient(String owner, String address) {
+    static User recipient(MongoTemplate db, String owner, String address) {
         check(address != null && !address.isBlank() && address.length() <= 320);
         var people = db.find(query(where("email").regex("^"+Pattern.quote(address.trim())+"$", "i")
                 .and("emailVerified").is(true)).limit(2), User.class);
@@ -69,7 +69,7 @@ public class VaultSharing {
     }
 
     public Contact lookup(String owner, String email) {
-        var person = recipient(owner, email);
+        var person = recipient(db,owner, email);
         var keys = identity(person.getId());
         if (keys == null) throw missing();
         return new Contact(person.getEmail(), keys.publicKey());
@@ -119,7 +119,7 @@ public class VaultSharing {
         encoded(req.bundle(),29,24000);
         Grant added;
         if(req.contact()!=null) {
-            var user=recipient(owner,req.contact().email());
+            var user=recipient(db,owner,req.contact().email());
             var keys=identity(user.getId());
             check(keys!=null && keys.publicKey().equals(req.contact().publicKey()));
             encoded(req.keyBox(),384,384);
@@ -215,7 +215,7 @@ public class VaultSharing {
     }
 
     private static void id(String id) { check(id!=null && id.matches("[a-f0-9]{32}")); }
-    private static void encoded(String value,int min,int max) {
+    static void encoded(String value,int min,int max) {
         check(value!=null && value.length()<=4*((max+2)/3));
         try {
             int size=Base64.getDecoder().decode(value).length;
