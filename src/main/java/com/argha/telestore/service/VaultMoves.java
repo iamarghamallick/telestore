@@ -84,6 +84,7 @@ public class VaultMoves {
         if(!condition)throw new ResponseStatusException(CONFLICT);
     }
     private static Source source(Media file) {
+        require(file.getEncryption()==null);
         var p=file.getMedia();
         boolean empty=Long.valueOf(0).equals(file.getSize()) && p==null;
         require(empty || (p!=null && p.getChatId()!=null && p.getMessageId()!=null && p.getFileId()!=null));

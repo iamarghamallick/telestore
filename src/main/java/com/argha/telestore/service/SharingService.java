@@ -108,7 +108,7 @@ public class SharingService {
             if (folder != null) return Resource.of(folder);
         } else if ("file".equals(kind)) {
             Media file = db.findOne(query, Media.class);
-            if (file != null) return Resource.of(file);
+            if (file != null && file.getEncryption()==null) return Resource.of(file);
         }
         throw missing();
     }
@@ -344,7 +344,7 @@ public class SharingService {
         db.find(query(where("userId").is(parent.owner()).and("trashId").is(null)
                 .and("parentFolderId").is(parent.id())), Folder.class).forEach(f -> children.add(Resource.of(f)));
         db.find(query(where("userId").is(parent.owner()).and("trashId").is(null)
-                .and("folderId").is(parent.id())), Media.class).forEach(f -> children.add(Resource.of(f)));
+                .and("folderId").is(parent.id()).and("encryption").is(null)), Media.class).forEach(f -> children.add(Resource.of(f)));
         var items = children.stream().map(child -> {
             Person direct = token == null ? child.sharing().recipient(user) : null;
             Role role = direct != null && direct.role() == Role.EDITOR ? Role.EDITOR : access.role();

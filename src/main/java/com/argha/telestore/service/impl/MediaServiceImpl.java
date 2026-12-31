@@ -115,6 +115,7 @@ public class MediaServiceImpl implements MediaService {
 
         Media media = getById(userId, mediaId);
 
+        if (media.getEncryption()!=null) throw new ResponseStatusException(HttpStatus.CONFLICT);
         if (media.getAdditionalParts() != null || Long.valueOf(0).equals(media.getSize())) {
             if (media.getSize() > 20_000_000) throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE);
             var out = new java.io.ByteArrayOutputStream();
@@ -145,6 +146,7 @@ public class MediaServiceImpl implements MediaService {
     }
 
     public void writeContent(Media file, java.io.OutputStream output) throws IOException {
+        if (file.getEncryption()!=null) throw new ResponseStatusException(HttpStatus.CONFLICT);
         long remaining = file.getSize();
         for (var it = file.documents().iterator(); it.hasNext();) {
             var remote = telegramService.getFile(it.next().getFileId());
@@ -176,6 +178,7 @@ public class MediaServiceImpl implements MediaService {
         Media media = getById(userId, id);
 
         if (request.getFilename() != null) {
+            if(media.getEncryption()!=null) throw new ResponseStatusException(HttpStatus.CONFLICT);
             media.setFilename(request.getFilename().concat(".").concat(media.getExtension()));
         }
 

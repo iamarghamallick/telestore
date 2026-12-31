@@ -46,6 +46,10 @@ public class Media {
     private String extension;
     private TelegramMedia media;
 
+    // Absent for standard files. Plaintext names and MIME types never enter this record.
+    public record Encryption(String keyId, String fileId, String metadata, String wrappedKey) {}
+    private Encryption encryption;
+
     // The first part stays in media so single-document Drive records remain compatible.
     @com.fasterxml.jackson.annotation.JsonIgnore
     private java.util.List<TelegramMedia> additionalParts;

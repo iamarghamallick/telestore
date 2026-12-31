@@ -2,6 +2,10 @@ package com.argha.telestore.controller;
 
 import com.argha.telestore.security.CustomUserDetails;
 import com.argha.telestore.service.AccountEncryptionService;
+import com.argha.telestore.service.EncryptedUploads;
+import com.argha.telestore.service.VaultService.Entry;
+import org.springframework.web.multipart.MultipartFile;
+import java.util.List;
 import com.argha.telestore.service.AccountEncryptionService.*;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.dao.DuplicateKeyException;
@@ -16,7 +20,10 @@ import org.springframework.web.server.ResponseStatusException;
 public class AccountEncryptionController {
     private final AccountEncryptionService service;
 
-    public AccountEncryptionController(AccountEncryptionService service) {
+    private final EncryptedUploads uploads;
+
+    public AccountEncryptionController(AccountEncryptionService service, EncryptedUploads uploads) {
+        this.uploads = uploads;
         this.service = service;
     }
 
@@ -40,6 +47,39 @@ public class AccountEncryptionController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void password(@AuthenticationPrincipal CustomUserDetails user, @RequestBody Rewrap change) {
         service.rewrap(user.getUserId(), change);
+    }
+
+    @GetMapping("/uploads")
+    public List<EncryptedUploads.Progress> pending(@AuthenticationPrincipal CustomUserDetails user) {
+        return uploads.pending(user.getUserId());
+    }
+
+    @PostMapping("/uploads")
+    public EncryptedUploads.Progress start(@AuthenticationPrincipal CustomUserDetails user,
+            @RequestBody EncryptedUploads.Start request) {
+        return uploads.start(user.getUserId(),request);
+    }
+
+    @PostMapping("/uploads/{id}/{part:[0-9]+}")
+    public void part(@AuthenticationPrincipal CustomUserDetails user, @PathVariable String id,
+            @PathVariable int part, @RequestParam MultipartFile file) throws java.io.IOException {
+        uploads.upload(user.getUserId(),id,part,file);
+    }
+
+    @PostMapping("/uploads/{id}/complete")
+    public Entry finish(@AuthenticationPrincipal CustomUserDetails user, @PathVariable String id) {
+        return uploads.finish(user.getUserId(),id);
+    }
+
+    @DeleteMapping("/uploads/{id}")
+    public void cancel(@AuthenticationPrincipal CustomUserDetails user, @PathVariable String id) {
+        uploads.cancel(user.getUserId(),id);
+    }
+
+    @GetMapping(value="/files/{id}/{part}",produces=MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    public byte[] download(@AuthenticationPrincipal CustomUserDetails user, @PathVariable String id,
+            @PathVariable int part) {
+        return uploads.download(user.getUserId(),id,part);
     }
 
     // Never forward parser or database exception text containing key material.
