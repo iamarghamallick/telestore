@@ -58,6 +58,10 @@ public class Media {
     @lombok.ToString.Exclude
     private java.util.Map<String,String> encryptedAliases;
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    private java.util.Map<String,String> encryptedFolderKeys;
+
 
     @com.fasterxml.jackson.annotation.JsonIgnore
     @lombok.ToString.Exclude

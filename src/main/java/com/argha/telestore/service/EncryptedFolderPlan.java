@@ -17,7 +17,7 @@ import static org.springframework.http.HttpStatus.*;
 // live containment so moving an item outside the folder immediately cuts off reads.
 public final class EncryptedFolderPlan {
     static final int LIMIT=200;
-    public record Member(String id, String path, long size, Media.Encryption encryption) {}
+    public record Member(String id, String path, long size, Media.Encryption encryption, String channelKey) {}
     public record Snapshot(String name, String revision, List<Member> files) {
         Map<String,String> versions() {
             var versions=new TreeMap<String,String>();
@@ -29,13 +29,33 @@ public final class EncryptedFolderPlan {
         try { return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes)); }
         catch(NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
-    private static String version(Media.Encryption e) {
+    static String keyVersion(Media.Encryption e) {
+        return hash((e.keyId()+"."+e.wrappedKey()).getBytes(StandardCharsets.UTF_8));
+    }
+    static String version(Media.Encryption e) {
         return hash((e.keyId()+"."+e.wrappedKey()+"."+e.metadata()).getBytes(StandardCharsets.UTF_8));
+    }
+    static String channel(Media m,String folder) {
+        return m.getEncryptedFolderKeys()==null?null:m.getEncryptedFolderKeys().get(folder);
+    }
+    static boolean live(Map<String,String> allowed) {
+        return allowed!=null && allowed.containsKey("live");
+    }
+    private static boolean visible(Media m,String folder,Map<String,String> allowed) {
+        var e=m.getEncryption();
+        return version(e).equals(allowed.get(e.fileId())) ||
+                live(allowed) && e.keyId().equals(allowed.get("live")) && (channel(m,folder)!=null || keyVersion(e).equals(allowed.get(e.fileId())));
     }
     private static Query active(String owner) {
         return query(where("userId").is(owner).and("trashId").is(null));
     }
     static Snapshot snapshot(MongoTemplate db,Folder root,Map<String,String> allowed) {
+        return collect(db,root,allowed,false);
+    }
+    static Snapshot unbound(MongoTemplate db,Folder root) {
+        return collect(db,root,null,true);
+    }
+    private static Snapshot collect(MongoTemplate db,Folder root,Map<String,String> allowed,boolean sync) {
         String owner=root.getUserId();
         var tree=active(owner);
         tree.fields().include("name","parentFolderId");
@@ -55,18 +75,19 @@ public final class EncryptedFolderPlan {
             }
         }
         var q=active(owner).addCriteria(where("folderId").in(paths.keySet()).and("encryption").ne(null));
-        if(allowed!=null)q.addCriteria(where("encryption.fileId").in(allowed.keySet()));
-        q.fields().include("folderId","size","encryption");
+        if(sync)q.addCriteria(where("encryptedFolderKeys."+root.getId()).exists(false));
+        if(allowed!=null && !live(allowed))q.addCriteria(where("encryption.fileId").in(allowed.keySet()));
+        q.fields().include("folderId","size","encryption","encryptedFolderKeys");
         var files=new ArrayList<Member>();
         var ids=new HashSet<String>();
-        for(var m:db.find(q.limit(LIMIT+1),Media.class)) {
+        for(var m:db.find(sync || live(allowed)?q:q.limit(LIMIT+1),Media.class)) {
             var e=m.getEncryption();
             if(e==null || !paths.containsKey(m.getFolderId()))continue;
-            if(allowed!=null && !version(e).equals(allowed.get(e.fileId())))continue;
+            if(allowed!=null && !visible(m,root.getId(),allowed))continue;
             if(!ids.add(e.fileId()))throw new ResponseStatusException(CONFLICT);
-            files.add(new Member(m.getId(),paths.get(m.getFolderId()),m.getSize(),e));
+            files.add(new Member(m.getId(),paths.get(m.getFolderId()),m.getSize(),e,channel(m,root.getId())));
         }
-        if(files.size()>LIMIT)throw new ResponseStatusException(CONTENT_TOO_LARGE);
+        if(!sync && !live(allowed) && files.size()>LIMIT)throw new ResponseStatusException(CONTENT_TOO_LARGE);
         files.sort(Comparator.comparing(Member::id));
         var revision=new StringBuilder(root.getName());
         for(var file:files)revision.append('\0').append(file.id()).append('\0').append(file.path())
@@ -75,11 +96,11 @@ public final class EncryptedFolderPlan {
     }
 
     static Query member(MongoTemplate db,Folder root,Map<String,String> versions,String file) {
-        if(versions==null || !versions.containsKey(file))throw new ResponseStatusException(NOT_FOUND);
+        if(versions==null || (!live(versions) && !versions.containsKey(file)))throw new ResponseStatusException(NOT_FOUND);
         var q=active(root.getUserId()).addCriteria(where("encryption.fileId").is(file));
-        q.fields().include("folderId","encryption");
+        q.fields().include("folderId","encryption","encryptedFolderKeys");
         var m=db.findOne(q,Media.class);
-        if(m==null || m.getEncryption()==null || !version(m.getEncryption()).equals(versions.get(file)))
+        if(m==null || m.getEncryption()==null || !visible(m,root.getId(),versions))
             throw new ResponseStatusException(NOT_FOUND);
         var seen=new HashSet<String>();
         var id=m.getFolderId();

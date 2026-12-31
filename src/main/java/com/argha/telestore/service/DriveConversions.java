@@ -204,7 +204,7 @@ public class DriveConversions {
         require(db.updateFirst(q,new Update().set("verified."+k,true),Job.class).getMatchedCount()==1);
     }
 
-    private void queue(String owner,List<TelegramMedia> docs) {
+    void queue(String owner,List<TelegramMedia> docs) {
         if(!docs.isEmpty()) db.insert(docs.stream().map(p->new VaultMoves.Cleanup("drive-"+UUID.randomUUID(),
                 owner,p.getChatId(),p.getMessageId())).toList(),VaultMoves.Cleanup.class);
     }
@@ -245,6 +245,7 @@ public class DriveConversions {
             media.setSharing(null);
             media.setEncryptedGrants(null);
             media.setEncryptedAliases(null);
+            media.setEncryptedFolderKeys(null);
             if(ticket.encrypt()) {
                 var e=job.entry();
                 media.setEncryption(new Media.Encryption(ticket.keyId(),e.fileId(),e.metadata(),e.wrappedKey()));

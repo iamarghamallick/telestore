@@ -2,6 +2,8 @@ package com.argha.telestore.controller;
 
 import com.argha.telestore.security.CustomUserDetails;
 import com.argha.telestore.service.AccountSharing;
+import com.argha.telestore.service.EditorUploads;
+import com.argha.telestore.service.AccountSharing.SharedDelivery;
 import com.argha.telestore.service.AccountSharing.Access;
 import com.argha.telestore.service.VaultSharing.*;
 import jakarta.servlet.http.HttpServletResponse;
@@ -17,7 +19,55 @@ import org.springframework.web.server.ResponseStatusException;
 public class AccountSharingController {
     private final AccountSharing service;
 
-    public AccountSharingController(AccountSharing service){this.service=service;}
+    private final EditorUploads edits;
+    public AccountSharingController(AccountSharing service,EditorUploads edits){this.service=service;this.edits=edits;}
+
+    @GetMapping("/sync")
+    public List<AccountSharing.Pending> pending(@AuthenticationPrincipal CustomUserDetails user) {
+        return service.pending(user.getUserId());
+    }
+
+    @PostMapping("/sync")
+    public void bind(@AuthenticationPrincipal CustomUserDetails user,@RequestBody AccountSharing.Binding binding) {
+        service.bind(user.getUserId(),binding);
+    }
+
+    @PostMapping("/edits/{grant}")
+    public EditorUploads.Ticket start(@AuthenticationPrincipal CustomUserDetails user,
+            @RequestHeader(value="X-Share-Link",required=false) String token,@PathVariable String grant,
+            @RequestBody EditorUploads.Start body) {
+        return edits.start(new EditorUploads.Access(user.getUserId(),grant,token),body);
+    }
+
+    @PostMapping("/edits/{grant}/{id}/{part}")
+    public void upload(@AuthenticationPrincipal CustomUserDetails user,
+            @RequestHeader(value="X-Share-Link",required=false) String token,@PathVariable String grant,
+            @PathVariable String id,@PathVariable int part,
+            @RequestParam("file") org.springframework.web.multipart.MultipartFile file) throws java.io.IOException {
+        edits.upload(new EditorUploads.Access(user.getUserId(),grant,token),id,part,file);
+    }
+
+    @GetMapping("/edits/{grant}/{id}/{part}")
+    public byte[] read(@AuthenticationPrincipal CustomUserDetails user,
+            @RequestHeader(value="X-Share-Link",required=false) String token,@PathVariable String grant,
+            @PathVariable String id,@PathVariable int part) {
+        return edits.read(new EditorUploads.Access(user.getUserId(),grant,token),id,part);
+    }
+
+    @PostMapping("/edits/{grant}/{id}/finish")
+    public void finish(@AuthenticationPrincipal CustomUserDetails user,
+            @RequestHeader(value="X-Share-Link",required=false) String token,@PathVariable String grant,
+            @PathVariable String id) {
+        edits.finish(new EditorUploads.Access(user.getUserId(),grant,token),id);
+    }
+
+    @DeleteMapping("/edits/{grant}/{id}")
+    public void cancel(@AuthenticationPrincipal CustomUserDetails user,
+            @RequestHeader(value="X-Share-Link",required=false) String token,@PathVariable String grant,
+            @PathVariable String id) {
+        edits.cancel(new EditorUploads.Access(user.getUserId(),grant,token),id);
+    }
+
 
     @ModelAttribute
     public void noStore(HttpServletResponse response) {
@@ -83,7 +133,7 @@ public class AccountSharingController {
     }
 
     @GetMapping("/inbox")
-    public List<Delivery> inbox(@AuthenticationPrincipal CustomUserDetails user) {
+    public List<SharedDelivery> inbox(@AuthenticationPrincipal CustomUserDetails user) {
         return service.inbox(user.getUserId());
     }
 
@@ -94,7 +144,7 @@ public class AccountSharingController {
     }
 
     @GetMapping("/link/{grant}")
-    public Delivery link(@RequestHeader("X-Share-Link") String token,@PathVariable String grant) {
+    public SharedDelivery link(@RequestHeader("X-Share-Link") String token,@PathVariable String grant) {
         return service.link(grant,token);
     }
 

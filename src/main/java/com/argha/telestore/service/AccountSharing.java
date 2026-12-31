@@ -27,10 +27,17 @@ import static org.springframework.http.HttpStatus.*;
 public class AccountSharing {
     @Document("account_share_identities")
     record Directory(@Id String owner, String keyId, Identity identity) {}
-    public record Request(String metadata, Invite invite, Instant expiresAt, boolean notifyPeople) {}
+    public record Request(String metadata, Invite invite, Instant expiresAt, boolean notifyPeople,String channelBox) {
+        public Request(String metadata, Invite invite, Instant expiresAt, boolean notifyPeople) {
+            this(metadata,invite,expiresAt,notifyPeople,null);
+        }
+    }
+    public record SharedItem(String fileId,String metadata,String alias,String channelKey,String path) {}
+    public record SharedDelivery(String owner,String vaultId,String targetId,String grantId,Role role,
+                                 String keyBox,String bundle,List<SharedItem> items) {}
     public record Policy(Role role, Instant expiresAt) {}
-    public record Access(String grantId,Role role,String email,String ownerBox,Instant expiresAt,boolean notificationFailed) {}
-    public record Plan(EncryptedFolderPlan.Snapshot snapshot,List<Access> permissions,boolean tooLarge) {}
+    public record Access(String grantId,Role role,String email,String ownerBox,Instant expiresAt,boolean notificationFailed,boolean live) {}
+    public record Plan(EncryptedFolderPlan.Snapshot snapshot,List<Access> permissions,boolean tooLarge,String channelBox) {}
 
     private final Clock clock;
     private final EmailService mail;
@@ -91,7 +98,7 @@ public class AccountSharing {
         var q=scope.queryOwned();
         q.fields().include("userId","encryptedGrants");
         if(scope.folder()) {
-            q.fields().include("name");
+            q.fields().include("name","encryptedChannel");
             var folder=db.findOne(q,Folder.class);
             if(folder==null)throw missing();
             return new Resource(folder,null,Objects.requireNonNullElse(folder.getEncryptedGrants(),List.of()));
@@ -106,7 +113,7 @@ public class AccountSharing {
     }
     private static List<Access> permissions(List<EncryptedGrant> list,String failed) {
         return list.stream().map(g->new Access(g.grantId(),role(g),g.email(),g.ownerBox(),
-                g.expiresAt(),g.grantId().equals(failed))).toList();
+                g.expiresAt(),g.grantId().equals(failed),EncryptedFolderPlan.live(g.members()))).toList();
     }
     public List<Access> access(String owner,String file) {
         return permissions(owned(new Scope(owner,file,false)).grants(),null);
@@ -115,10 +122,10 @@ public class AccountSharing {
         var r=owned(new Scope(owner,id,true));
         var permissions=permissions(r.grants(),null);
         try {
-            return new Plan(EncryptedFolderPlan.snapshot(db,r.folder(),null),permissions,false);
+            return new Plan(EncryptedFolderPlan.snapshot(db,r.folder(),null),permissions,false,r.folder().getEncryptedChannel());
         } catch(ResponseStatusException error) {
             if(error.getStatusCode()!=CONTENT_TOO_LARGE)throw error;
-            return new Plan(null,permissions,true);
+            return new Plan(null,permissions,true,r.folder().getEncryptedChannel());
         }
     }
 
@@ -158,8 +165,20 @@ public class AccountSharing {
             if(folder) {
                 var plan=EncryptedFolderPlan.snapshot(db,resource.folder(),null);
                 if(!plan.revision().equals(request.metadata()))throw new ResponseStatusException(CONFLICT);
-                require(!plan.files().isEmpty());
                 members=plan.versions();
+                if(request.channelBox()!=null) {
+                    encoded(request.channelBox(),60,60);
+                    String box=resource.folder().getEncryptedChannel();
+                    if(box!=null && !box.equals(request.channelBox()))throw new ResponseStatusException(CONFLICT);
+                    var settings=accounts.settings(owner);
+                    require(settings!=null);
+                    members.put("live",settings.keyId());
+                    for(var f:plan.files()) {
+                        require(settings.keyId().equals(f.encryption().keyId()));
+                        members.put(f.encryption().fileId(),EncryptedFolderPlan.keyVersion(f.encryption()));
+                    }
+                    if(box==null)db.updateFirst(scope.queryOwned(),new Update().set("encryptedChannel",request.channelBox()),Folder.class);
+                } else require(!plan.files().isEmpty());
             } else if(!resource.media().getEncryption().metadata().equals(request.metadata()))
                 throw new ResponseStatusException(CONFLICT);
             var added=grant(owner,request,members);
@@ -201,19 +220,20 @@ public class AccountSharing {
     private static String alias(Map<String,String> names,String file) {
         return names==null?null:names.get(file);
     }
-    private Delivery delivery(Media m,EncryptedGrant g,String sender) {
+    private SharedDelivery delivery(Media m,EncryptedGrant g,String sender) {
         var e=m.getEncryption();
-        return new Delivery(sender,"account/"+m.getUserId()+"/"+e.keyId(),e.fileId(),g.grantId(),
-                role(g),g.keyBox(),g.bundle(),List.of(new Item(e.fileId(),e.metadata(),alias(m.getEncryptedAliases(),e.fileId()))));
+        return new SharedDelivery(sender,"account/"+m.getUserId()+"/"+e.keyId(),e.fileId(),g.grantId(),
+                role(g),g.keyBox(),g.bundle(),List.of(new SharedItem(e.fileId(),e.metadata(),alias(m.getEncryptedAliases(),e.fileId()),null,null)));
     }
-    private Delivery delivery(Folder root,EncryptedGrant g,String sender) {
+    private SharedDelivery delivery(Folder root,EncryptedGrant g,String sender) {
         if(g.members()==null)return null;
         var plan=EncryptedFolderPlan.snapshot(db,root,g.members());
-        if(plan.files().isEmpty())return null;
-        var items=plan.files().stream().map(f->new Item(f.encryption().fileId(),f.encryption().metadata(),
-                alias(root.getEncryptedAliases(),f.encryption().fileId()))).toList();
-        String keyId=plan.files().getFirst().encryption().keyId();
-        return new Delivery(sender,"account/"+root.getUserId()+"/"+keyId,"folder-"+root.getId(),
+        boolean live=EncryptedFolderPlan.live(g.members());
+        if(!live && plan.files().isEmpty())return null;
+        var items=plan.files().stream().map(f->new SharedItem(f.encryption().fileId(),f.encryption().metadata(),
+                alias(root.getEncryptedAliases(),f.encryption().fileId()),live?f.channelKey():null,live?f.path():null)).toList();
+        String keyId=live?g.members().get("live"):plan.files().getFirst().encryption().keyId();
+        return new SharedDelivery(sender,"account/"+root.getUserId()+"/"+keyId,"folder-"+root.getId(),
                 g.grantId(),role(g),g.keyBox(),g.bundle(),items);
     }
     private String sender(String id) {
@@ -224,12 +244,12 @@ public class AccountSharing {
         return g.expiresAt()==null || g.expiresAt().isAfter(clock.instant());
     }
     private static Query projection(Query q) {
-        q.fields().include("userId","encryption","encryptedGrants","encryptedAliases","name");
+        q.fields().include("userId","encryption","encryptedGrants","encryptedAliases","name","encryptedChannel");
         return q;
     }
-    public List<Delivery> inbox(String user) {
+    public List<SharedDelivery> inbox(String user) {
         var senders=new HashMap<String,String>();
-        var result=new ArrayList<Delivery>();
+        var result=new ArrayList<SharedDelivery>();
         var files=projection(query(where("encryptedGrants.recipient").is(user).and("trashId").is(null).and("encryption").ne(null)));
         for(var media:db.find(files,Media.class))
             for(var grant:media.getEncryptedGrants()) if(user.equals(grant.recipient()) && active(grant))
@@ -261,7 +281,7 @@ public class AccountSharing {
         return list.stream().filter(g->c.grant().equals(g.grantId()) && Objects.equals(c.user(),g.recipient())
                 && Objects.equals(c.hash(),g.tokenHash()) && active(g)).findFirst().orElseThrow(AccountSharing::missing);
     }
-    public Delivery link(String grant,String token) {
+    public SharedDelivery link(String grant,String token) {
         var c=credential(grant,null,token);
         var folder=db.findOne(projection(allowed(c,false)),Folder.class);
         if(folder!=null) {
@@ -302,5 +322,67 @@ public class AccountSharing {
                     .getMatchedCount()!=1)throw new ResponseStatusException(FORBIDDEN);
             return true;
         });
+    }
+
+    public record Pending(String folder,String channelBox,Media.Encryption encryption) {}
+    public record Binding(String folder,String channelBox,String file,String metadata,String channelKey) {}
+
+    public List<Pending> pending(String owner) {
+        var result=new ArrayList<Pending>();
+        var q=query(where("userId").is(owner).and("trashId").is(null).and("encryptedChannel").ne(null)
+                .and("encryptedGrants.members.live").exists(true));
+        for(var root:db.find(q,Folder.class)) {
+            var grants=root.getEncryptedGrants().stream().filter(g->active(g) && EncryptedFolderPlan.live(g.members())).toList();
+            if(grants.isEmpty())continue;
+            for(var f:EncryptedFolderPlan.unbound(db,root).files()) {
+                var e=f.encryption();
+                if(grants.stream().anyMatch(g->e.keyId().equals(g.members().get("live"))
+                        && !EncryptedFolderPlan.keyVersion(e).equals(g.members().get(e.fileId()))))
+                    result.add(new Pending(root.getId(),root.getEncryptedChannel(),e));
+                if(result.size()==100)return result;
+            }
+        }
+        return result;
+    }
+    public void bind(String owner,Binding b) {
+        require(VaultService.validId(b.file()));
+        encoded(b.channelKey(),60,60);
+        transactions.write(()->{
+            var root=owned(new Scope(owner,b.folder(),true)).folder();
+            if(root.getEncryptedChannel()==null || !root.getEncryptedChannel().equals(b.channelBox()))
+                throw new ResponseStatusException(CONFLICT);
+            var m=db.findOne(query(where("userId").is(owner).and("encryption.fileId").is(b.file())
+                    .and("encryption.metadata").is(b.metadata()).and("trashId").is(null)),Media.class);
+            if(m==null || root.getEncryptedGrants()==null || root.getEncryptedGrants().stream().noneMatch(
+                    g->active(g) && EncryptedFolderPlan.live(g.members()) && m.getEncryption().keyId().equals(g.members().get("live"))))
+                throw missing();
+            var q=EncryptedFolderPlan.member(db,root,Map.of(b.file(),EncryptedFolderPlan.version(m.getEncryption())),b.file());
+            if(!transactions.touchParent(owner,root.getId()))throw missing();
+            db.updateFirst(q,new Update().set("encryptedFolderKeys."+root.getId(),b.channelKey()),Media.class);
+            return true;
+        });
+    }
+
+    record Editor(String owner,Folder root,Media media,String keyId) {}
+    Editor editor(String actor,String token,String grant,String file,String expected) {
+        require(actor!=null && VaultService.validId(file));
+        var c=credential(grant,token==null?actor:null,token);
+        var root=db.findOne(projection(allowed(c,true)),Folder.class);
+        Media media;
+        if(root!=null) {
+            var g=authorized(root.getEncryptedGrants(),c);
+            if(role(g)!=Role.EDITOR || !EncryptedFolderPlan.live(g.members()) || root.getEncryptedChannel()==null)
+                throw new ResponseStatusException(FORBIDDEN);
+            if(expected==null)return new Editor(root.getUserId(),root,null,g.members().get("live"));
+            media=db.findOne(EncryptedFolderPlan.member(db,root,g.members(),file),Media.class);
+        } else {
+            if(expected==null)throw new ResponseStatusException(FORBIDDEN);
+            media=db.findOne(allowed(c,true).addCriteria(where("encryption.fileId").is(file)),Media.class);
+            if(media==null || role(authorized(media.getEncryptedGrants(),c))!=Role.EDITOR)
+                throw new ResponseStatusException(FORBIDDEN);
+        }
+        if(media==null || media.getEncryption()==null || !expected.equals(media.getEncryption().metadata()))
+            throw new ResponseStatusException(CONFLICT);
+        return new Editor(media.getUserId(),root,media,media.getEncryption().keyId());
     }
 }
