@@ -2,6 +2,7 @@ package com.argha.telestore.controller;
 
 import com.argha.telestore.security.CustomUserDetails;
 import com.argha.telestore.service.AccountSharing;
+import com.argha.telestore.service.AccountSharing.Access;
 import com.argha.telestore.service.VaultSharing.*;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.List;
@@ -43,20 +44,42 @@ public class AccountSharingController {
     }
 
     @GetMapping("/files/{id}")
-    public List<Permission> access(@AuthenticationPrincipal CustomUserDetails user,@PathVariable String id) {
+    public List<Access> access(@AuthenticationPrincipal CustomUserDetails user,@PathVariable String id) {
         return service.access(user.getUserId(),id);
     }
-
-    @PostMapping("/files/{id}")
-    public List<Permission> invite(@AuthenticationPrincipal CustomUserDetails user,@PathVariable String id,
-                                   @RequestBody AccountSharing.Request request) {
-        return service.invite(user.getUserId(),id,request);
+    @GetMapping("/folders/{id}")
+    public AccountSharing.Plan folder(@AuthenticationPrincipal CustomUserDetails user,@PathVariable String id) {
+        return service.plan(user.getUserId(),id);
     }
 
-    @DeleteMapping("/files/{id}/{grant}")
-    public List<Permission> revoke(@AuthenticationPrincipal CustomUserDetails user,@PathVariable String id,
-                                   @PathVariable String grant) {
-        return service.revoke(user.getUserId(),id,grant);
+    @PostMapping("/{kind:files|folders}/{id}")
+    public List<Access> invite(@AuthenticationPrincipal CustomUserDetails user,@PathVariable String kind,
+                               @PathVariable String id,@RequestBody AccountSharing.Request request) {
+        return service.invite(user.getUserId(),id,kind.equals("folders"),request);
+    }
+
+    @PutMapping("/{kind:files|folders}/{id}/{grant}")
+    public List<Access> change(@AuthenticationPrincipal CustomUserDetails user,@PathVariable String kind,
+                               @PathVariable String id,@PathVariable String grant,@RequestBody AccountSharing.Policy policy) {
+        return service.change(user.getUserId(),id,kind.equals("folders"),grant,policy);
+    }
+
+    @DeleteMapping("/{kind:files|folders}/{id}/{grant}")
+    public List<Access> revoke(@AuthenticationPrincipal CustomUserDetails user,@PathVariable String kind,
+                               @PathVariable String id,@PathVariable String grant) {
+        return service.change(user.getUserId(),id,kind.equals("folders"),grant,null);
+    }
+
+    public record Rename(String alias) {}
+    @PatchMapping("/inbox/{grant}/{file}")
+    public void rename(@AuthenticationPrincipal CustomUserDetails user,@PathVariable String grant,
+                       @PathVariable String file,@RequestBody Rename body) {
+        service.rename(user.getUserId(),null,grant,file,body.alias());
+    }
+    @PatchMapping("/link/{grant}/{file}")
+    public void publicRename(@RequestHeader("X-Share-Link") String token,@PathVariable String grant,
+                             @PathVariable String file,@RequestBody Rename body) {
+        service.rename(null,token,grant,file,body.alias());
     }
 
     @GetMapping("/inbox")

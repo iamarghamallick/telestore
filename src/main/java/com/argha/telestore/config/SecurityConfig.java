@@ -61,6 +61,7 @@ public class SecurityConfig {
                                         "/api/account-encryption/sharing/link/*", "/api/account-encryption/sharing/link/*/*",
                                         "/api/vault/sharing/link/*", "/api/vault/sharing/link/*/*").permitAll()
                                 .requestMatchers(org.springframework.http.HttpMethod.PATCH,
+                                        "/api/account-encryption/sharing/link/*/*",
                                         "/api/vault/sharing/link/*/*").permitAll()
                                 .requestMatchers(org.springframework.http.HttpMethod.GET, "/api/shared/public",
                                         "/api/shared/public/*/download").permitAll()

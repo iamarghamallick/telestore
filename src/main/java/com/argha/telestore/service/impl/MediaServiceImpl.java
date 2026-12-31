@@ -255,7 +255,7 @@ public class MediaServiceImpl implements MediaService {
         query.with(pageable);
 
         // Fetch encrypted frames and chunk pointers only when a preview or download needs them.
-        query.fields().exclude("encryptedThumbnail").exclude("additionalParts").exclude("encryptedGrants");
+        query.fields().exclude("encryptedThumbnail").exclude("additionalParts").exclude("encryptedGrants").exclude("encryptedAliases");
         List<Media> media = mongoTemplate.find(query, Media.class);
 
         return new PageImpl<>(

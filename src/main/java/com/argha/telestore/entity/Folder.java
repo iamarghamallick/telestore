@@ -33,6 +33,15 @@ public class Folder {
     @com.fasterxml.jackson.annotation.JsonIgnore
     @lombok.ToString.Exclude
     private Sharing sharing;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    private java.util.List<Media.EncryptedGrant> encryptedGrants;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    private java.util.Map<String,String> encryptedAliases;
+
     private String name;
 
     @Indexed

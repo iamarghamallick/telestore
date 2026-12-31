@@ -51,7 +51,13 @@ public class Media {
     private Encryption encryption;
 
     public record EncryptedGrant(String grantId, String recipient, String email, String keyBox,
-                                 String bundle, String tokenHash, String ownerBox) {}
+                                 String bundle, String tokenHash, String ownerBox, String role,
+                                 Instant expiresAt, java.util.Map<String,String> members) {}
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    private java.util.Map<String,String> encryptedAliases;
+
 
     @com.fasterxml.jackson.annotation.JsonIgnore
     @lombok.ToString.Exclude
