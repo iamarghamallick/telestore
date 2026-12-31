@@ -51,6 +51,9 @@ public class Media {
     private Encryption encryption;
 
     @com.fasterxml.jackson.annotation.JsonIgnore
+    private Boolean standardUpload;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
     private Instant versionCreated;
     @com.fasterxml.jackson.annotation.JsonIgnore
     private String versionAuthor;
