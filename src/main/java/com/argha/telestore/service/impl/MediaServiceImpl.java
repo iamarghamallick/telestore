@@ -67,8 +67,9 @@ public class MediaServiceImpl implements MediaService {
         // Keep each new Drive document downloadable through the hosted Bot API.
         int chunk=com.argha.telestore.service.VaultChunks.CHUNK;
         var docs=new java.util.ArrayList<TelegramMedia>();
-        if(file.getSize()<=20_000_000) docs.add(telegramService.uploadDocument(file));
-        else {
+        // Empty files have metadata but no Telegram document, like empty decrypted files.
+        if(file.getSize()>0 && file.getSize()<=20_000_000) docs.add(telegramService.uploadDocument(file));
+        else if(file.getSize()>20_000_000) {
             if(file.getSize()>(long)chunk*16384) throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE);
             try(var input=file.getInputStream()) {
                 long remaining=file.getSize();
@@ -94,7 +95,7 @@ public class MediaServiceImpl implements MediaService {
         media.setSize(file.getSize());
         media.setExtension(getExtension(file.getOriginalFilename()));
         media.setMediaType(determineMediaType(file.getContentType()));
-        media.setMedia(docs.getFirst());
+        if(!docs.isEmpty())media.setMedia(docs.getFirst());
         if(docs.size()>1) media.setAdditionalParts(List.copyOf(docs.subList(1,docs.size())));
         media.setCreatedAt(Instant.now());
         media.setUpdatedAt(Instant.now());
