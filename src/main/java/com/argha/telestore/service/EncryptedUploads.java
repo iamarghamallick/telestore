@@ -174,11 +174,32 @@ public class EncryptedUploads {
         });
     }
 
-    public byte[] download(String owner,String file,int index) {
+    private Query readable(String owner,String file) {
         key(owner,file);
-        if(index<0 || index>=VaultChunks.LIMIT) throw new ResponseStatusException(BAD_REQUEST);
-        Query q=query(where("_id").is(file).and("userId").is(owner).and("trashId").is(null)
+        return query(where("_id").is(file).and("userId").is(owner).and("trashId").is(null)
                 .and("encryption.fileId").is(file));
+    }
+
+    public static final int MAX_THUMBNAIL = 2_000_000;
+
+    public byte[] thumbnail(String owner,String file) {
+        Query q=readable(owner,file);
+        q.fields().include("encryptedThumbnail");
+        var item=db.findOne(q,Media.class);
+        if(item==null) throw new ResponseStatusException(NOT_FOUND);
+        return item.getEncryptedThumbnail();
+    }
+
+    public void saveThumbnail(String owner,String file,byte[] encrypted) {
+        if(encrypted.length<=28 || encrypted.length>MAX_THUMBNAIL)
+            throw new ResponseStatusException(BAD_REQUEST);
+        var result=db.updateFirst(readable(owner,file),new Update().set("encryptedThumbnail",encrypted),Media.class);
+        if(result.getMatchedCount()!=1) throw new ResponseStatusException(NOT_FOUND);
+    }
+
+    public byte[] download(String owner,String file,int index) {
+        if(index<0 || index>=VaultChunks.LIMIT) throw new ResponseStatusException(BAD_REQUEST);
+        Query q=readable(owner,file);
         q.fields().include("size").slice("additionalParts",index,1);
         var item=db.findOne(q,Media.class);
         if(item==null || item.getAdditionalParts()==null || item.getAdditionalParts().isEmpty())

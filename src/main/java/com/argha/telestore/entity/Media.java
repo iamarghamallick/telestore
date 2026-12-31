@@ -50,6 +50,11 @@ public class Media {
     public record Encryption(String keyId, String fileId, String metadata, String wrappedKey) {}
     private Encryption encryption;
 
+    // Removed with its parent. Never inline thumbnails in Drive or sharing responses.
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    private byte[] encryptedThumbnail;
+
     // The first part stays in media so single-document Drive records remain compatible.
     @com.fasterxml.jackson.annotation.JsonIgnore
     private java.util.List<TelegramMedia> additionalParts;

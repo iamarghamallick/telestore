@@ -81,6 +81,38 @@ class EncryptedUploadsTest {
         service.upload("alice",file,1,correct);
         verifyNoInteractions(telegram);
     }
+    @Test void thumbnailsAreBoundedAndRestrictedToLiveEncryptedFiles(){
+        byte[] bytes=new byte[128];
+        assertThrows(ResponseStatusException.class,()->service.saveThumbnail("alice",file,new byte[28]));
+        assertThrows(ResponseStatusException.class,()->service.saveThumbnail("alice",file,new byte[EncryptedUploads.MAX_THUMBNAIL+1]));
+        verifyNoInteractions(db);
+        var update=mock(com.mongodb.client.result.UpdateResult.class);
+        when(db.updateFirst(any(Query.class),any(org.springframework.data.mongodb.core.query.Update.class),eq(Media.class))).thenReturn(update);
+        when(update.getMatchedCount()).thenReturn(0L,1L);
+        assertThrows(ResponseStatusException.class,()->service.saveThumbnail("bob",file,bytes));
+        service.saveThumbnail("alice",file,bytes);
+        var queries=ArgumentCaptor.forClass(Query.class);
+        verify(db,times(2)).updateFirst(queries.capture(),any(org.springframework.data.mongodb.core.query.Update.class),eq(Media.class));
+        var filter=queries.getValue().getQueryObject();
+        assertEquals("alice",filter.get("userId"));
+        assertEquals(file,filter.get("encryption.fileId"));
+        assertTrue(filter.containsKey("trashId"));
+        assertNull(filter.get("trashId"));
+    }
+
+    @Test void readsOnlyTheEncryptedThumbnail(){
+        when(db.findOne(any(Query.class),eq(Media.class))).thenReturn(null,Media.builder().build(),
+                Media.builder().encryptedThumbnail(new byte[100]).build());
+        assertThrows(ResponseStatusException.class,()->service.thumbnail("bob",file));
+        assertNull(service.thumbnail("alice",file));
+        assertEquals(100,service.thumbnail("alice",file).length);
+        var query=ArgumentCaptor.forClass(Query.class);
+        verify(db,times(3)).findOne(query.capture(),eq(Media.class));
+        assertEquals("bob",query.getAllValues().getFirst().getQueryObject().get("userId"));
+        assertEquals(Set.of("encryptedThumbnail"),query.getValue().getFieldsObject().keySet());
+        verifyNoInteractions(telegram);
+    }
+
     @Test void refusesDeletedDestinationAndForeignReads(){
         pending(Map.of("p0",first,"p1",last));
         when(tx.touchParent("alice","parent")).thenReturn(false);

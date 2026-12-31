@@ -76,7 +76,21 @@ public class AccountEncryptionController {
         uploads.cancel(user.getUserId(),id);
     }
 
-    @GetMapping(value="/files/{id}/{part}",produces=MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    @GetMapping(value="/files/{id}/thumbnail",produces=MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    public ResponseEntity<byte[]> thumbnail(@AuthenticationPrincipal CustomUserDetails user, @PathVariable String id) {
+        byte[] bytes=uploads.thumbnail(user.getUserId(),id);
+        return bytes==null ? ResponseEntity.noContent().build() : ResponseEntity.ok(bytes);
+    }
+
+    @PutMapping(value="/files/{id}/thumbnail",consumes=MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void saveThumbnail(@AuthenticationPrincipal CustomUserDetails user, @PathVariable String id,
+            jakarta.servlet.http.HttpServletRequest request) throws java.io.IOException {
+        byte[] bytes=request.getInputStream().readNBytes(EncryptedUploads.MAX_THUMBNAIL+1);
+        uploads.saveThumbnail(user.getUserId(),id,bytes);
+    }
+
+    @GetMapping(value="/files/{id}/{part:[0-9]+}",produces=MediaType.APPLICATION_OCTET_STREAM_VALUE)
     public byte[] download(@AuthenticationPrincipal CustomUserDetails user, @PathVariable String id,
             @PathVariable int part) {
         return uploads.download(user.getUserId(),id,part);
