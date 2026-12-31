@@ -50,6 +50,11 @@ public class Media {
     public record Encryption(String keyId, String fileId, String metadata, String wrappedKey) {}
     private Encryption encryption;
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Instant versionCreated;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String versionAuthor;
+
     public record EncryptedGrant(String grantId, String recipient, String email, String keyBox,
                                  String bundle, String tokenHash, String ownerBox, String role,
                                  Instant expiresAt, java.util.Map<String,String> members) {}

@@ -246,6 +246,10 @@ public class DriveConversions {
             media.setEncryptedGrants(null);
             media.setEncryptedAliases(null);
             media.setEncryptedFolderKeys(null);
+            media.setVersionCreated(null);
+            media.setVersionAuthor(null);
+            if(!ticket.encrypt())queue(owner,EncryptedHistory.purge(db,owner,List.of(media.getId())));
+            else media.setVersionCreated(clock.instant());
             if(ticket.encrypt()) {
                 var e=job.entry();
                 media.setEncryption(new Media.Encryption(ticket.keyId(),e.fileId(),e.metadata(),e.wrappedKey()));

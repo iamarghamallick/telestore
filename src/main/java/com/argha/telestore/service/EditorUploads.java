@@ -123,15 +123,19 @@ public class EditorUploads {
             if(scope.media()==null) {
                 // The account holder can open the folder envelope independently of this grant.
                 String wrapped="live."+job.root()+"."+scope.root().getEncryptedChannel()+"."+r.channelKey();
-                db.insert(Media.builder().id(r.fileId()).userId(job.owner()).folderId(job.root())
+                var added=Media.builder().id(r.fileId()).userId(job.owner()).folderId(job.root())
                         .filename("Encrypted file").extension("").mimeType("application/octet-stream")
                         .mediaType(MediaType.OTHER).size(r.size()).additionalParts(parts)
                         .encryptedFolderKeys(Map.of(job.root(),r.channelKey()))
                         .encryption(new Media.Encryption(scope.keyId(),r.fileId(),r.metadata(),wrapped))
-                        .createdAt(clock.instant()).updatedAt(clock.instant()).build());
+                        .versionAuthor(a.actor()).createdAt(clock.instant()).updatedAt(clock.instant()).build();
+                db.insert(added);
+                EncryptedHistory.fileEvent(db,clock.instant(),added,a.actor(),"UPLOADED");
             } else {
                 var m=scope.media();
-                var old=m.documents().toList();
+                EncryptedHistory.archive(db,m,clock.instant());
+                m.setVersionCreated(clock.instant());
+                m.setVersionAuthor(a.actor());
                 m.setMedia(null);
                 m.setAdditionalParts(parts);
                 m.setEncryptedThumbnail(null);
@@ -139,7 +143,7 @@ public class EditorUploads {
                 m.setUpdatedAt(clock.instant());
                 m.setEncryption(new Media.Encryption(scope.keyId(),r.fileId(),r.metadata(),m.getEncryption().wrappedKey()));
                 db.save(m);
-                conversions.queue(job.owner(),old);
+                EncryptedHistory.fileEvent(db,clock.instant(),m,a.actor(),"REPLACED");
             }
             db.remove(upload);
             db.remove(job);

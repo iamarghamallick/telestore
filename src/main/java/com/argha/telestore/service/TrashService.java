@@ -127,7 +127,16 @@ public class TrashService {
             // Only recent messages are eligible for removal through Telegram's Bot API.
             Query eligible = batch(userId, id).addCriteria(where("createdAt").gt(clock.instant().minus(Duration.ofDays(2))));
             eligible.fields().include("media.chatId", "media.messageId", "additionalParts.chatId", "additionalParts.messageId");
-            List<Media> candidates = db.find(eligible, Media.class);
+            List<Media> candidates = new java.util.ArrayList<>(db.find(eligible, Media.class));
+            Query encrypted = batch(userId,id).addCriteria(where("encryption").ne(null));
+            encrypted.fields().include("_id");
+            var files = db.find(encrypted, Media.class).stream().map(Media::getId).toList();
+            var history = EncryptedHistory.purge(db,userId,files);
+            if (!history.isEmpty()) candidates.add(Media.builder().additionalParts(history).build());
+            if (entry.kind().equals("folder")) {
+                var folders = db.find(batch(userId,id), Folder.class).stream().map(Folder::getId).toList();
+                db.remove(query(where("owner").is(userId).and("folders").in(folders)),EncryptedHistory.Event.class);
+            }
             db.remove(batch(userId, id), Media.class);
             if (entry.kind().equals("folder")) db.remove(batch(userId, id), Folder.class);
             return candidates;

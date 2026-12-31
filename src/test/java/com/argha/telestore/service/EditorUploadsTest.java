@@ -66,9 +66,9 @@ class EditorUploadsTest {
         assertThrows(ResponseStatusException.class,()->service.finish(actor,"stage"));
         verify(db,never()).insert(any(Media.class));
     }
-    @Test void replacementKeepsOwnerKeyAndQueuesOldParts() {
+    @Test void replacementKeepsOwnerKeyAndArchivesOldParts() {
         var prior=mock(TelegramMedia.class);
-        var m=Media.builder().userId("alice").id(file).additionalParts(List.of(prior))
+        var m=Media.builder().userId("alice").id(file).size(10L).additionalParts(List.of(prior))
                 .encryption(new Media.Encryption("key",file,"old","owner-key")).build();
         when(sharing.editor("bob",null,grant,file,"old")).thenReturn(new AccountSharing.Editor("alice",root,m,"key"));
         stage(new Start(file,box,10,"old",null),true);
@@ -76,7 +76,11 @@ class EditorUploadsTest {
         verify(db).save(m);
         assertEquals("owner-key",m.getEncryption().wrappedKey());
         assertEquals(box,m.getEncryption().metadata());
-        verify(conversions).queue("alice",List.of(prior));
+        var history=ArgumentCaptor.forClass(EncryptedHistory.Version.class);
+        verify(db).insert(history.capture());
+        assertEquals("old",history.getValue().metadata());
+        assertEquals(List.of(prior),history.getValue().parts());
+        verifyNoInteractions(conversions);
     }
     @Test void viewersExpiredGrantsAndStaleVersionsAreDenied() {
         var acl=new AccountSharing(db,mock(AccountEncryptionService.class),uploads,tx,clock,mock(EmailService.class),"");

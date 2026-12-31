@@ -103,7 +103,7 @@ public class AccountSharing {
             if(folder==null)throw missing();
             return new Resource(folder,null,Objects.requireNonNullElse(folder.getEncryptedGrants(),List.of()));
         }
-        q.fields().include("encryption");
+        q.fields().include("encryption","folderId");
         var media=db.findOne(q,Media.class);
         if(media==null || media.getEncryption()==null)throw missing();
         return new Resource(null,media,Objects.requireNonNullElse(media.getEncryptedGrants(),List.of()));
@@ -129,6 +129,11 @@ public class AccountSharing {
         }
     }
 
+    private void audit(Scope scope,Resource resource,EncryptedGrant grant,String action,Role role) {
+        EncryptedHistory.record(db,clock.instant(),scope.owner(),scope.folder()?null:scope.id(),
+                scope.folder()?scope.id():resource.media().getFolderId(),scope.owner(),action,
+                grant.email(),role==null?null:role.name());
+    }
     private void policy(Role role,Instant expiresAt,boolean link) {
         require(role!=null && (expiresAt==null || link && expiresAt.isAfter(clock.instant())));
     }
@@ -187,6 +192,7 @@ public class AccountSharing {
                     || Objects.equals(g.recipient(),added.recipient())))throw new ResponseStatusException(CONFLICT);
             grants.add(added);
             save(scope,grants);
+            audit(scope,resource,added,added.email()==null?"LINK_CREATED":"SHARED",role(added));
             return grants;
         });
         // Send once, only after the retryable transaction has committed.
@@ -205,7 +211,8 @@ public class AccountSharing {
     public List<Access> change(String owner,String id,boolean folder,String grant,Policy policy) {
         var scope=new Scope(owner,id,folder);
         return transactions.write(()->{
-            var list=new ArrayList<>(owned(scope).grants());
+            var resource=owned(scope);
+            var list=new ArrayList<>(resource.grants());
             var g=list.stream().filter(item->item.grantId().equals(grant)).findFirst().orElseThrow(AccountSharing::missing);
             list.remove(g);
             if(policy!=null) {
@@ -214,6 +221,7 @@ public class AccountSharing {
                         g.ownerBox(),policy.role().name(),policy.expiresAt(),g.members()));
             }
             save(scope,list);
+            audit(scope,resource,g,policy==null?"REVOKED":"ACCESS_CHANGED",policy==null?null:policy.role());
             return permissions(list,null);
         });
     }
@@ -297,12 +305,23 @@ public class AccountSharing {
         require(VaultService.validId(file));
         var c=credential(grant,user,token);
         var folder=db.findOne(projection(allowed(c,false)),Folder.class);
-        if(folder==null)return uploads.readPart(allowed(c,false).addCriteria(where("encryption.fileId").is(file)),part);
+        if(folder==null)return sharedPart(allowed(c,false).addCriteria(where("encryption.fileId").is(file)),part,user);
         var g=authorized(folder.getEncryptedGrants(),c);
         var member=EncryptedFolderPlan.member(db,folder,g.members(),file);
         // Recheck after walking the parent chain, before fetching the Telegram pointer.
         if(!db.exists(allowed(c,false).addCriteria(where("_id").is(folder.getId())),Folder.class))throw missing();
-        return uploads.readPart(member,part);
+        return sharedPart(member,part,user);
+    }
+
+    private byte[] sharedPart(Query q,int part,String actor) {
+        // Record only successful reads of the first part, not every range request.
+        if(part!=0)return uploads.readPart(q,part);
+        var target=Query.of(q);
+        target.fields().include("userId","folderId");
+        var m=db.findOne(target,Media.class);
+        var bytes=uploads.readPart(q,part);
+        if(m!=null)EncryptedHistory.fileEvent(db,clock.instant(),m,actor,"ACCESSED");
+        return bytes;
     }
 
     public void rename(String user,String token,String grant,String file,String alias) {
@@ -312,14 +331,18 @@ public class AccountSharing {
         transactions.write(()->{
             var root=db.findOne(projection(allowed(c,false)),Folder.class);
             var q=allowed(c,true);
+            Query target;
             if(root!=null) {
                 var g=authorized(root.getEncryptedGrants(),c);
                 if(role(g)!=Role.EDITOR)throw new ResponseStatusException(FORBIDDEN);
-                EncryptedFolderPlan.member(db,root,g.members(),file);
+                target=EncryptedFolderPlan.member(db,root,g.members(),file);
                 q.addCriteria(where("_id").is(root.getId()));
-            } else q.addCriteria(where("encryption.fileId").is(file));
+            } else target=q.addCriteria(where("encryption.fileId").is(file));
             if(db.updateFirst(q,new Update().set("encryptedAliases."+file,alias),root==null?Media.class:Folder.class)
                     .getMatchedCount()!=1)throw new ResponseStatusException(FORBIDDEN);
+            target.fields().include("userId","folderId");
+            var m=db.findOne(target,Media.class);
+            if(m!=null)EncryptedHistory.fileEvent(db,clock.instant(),m,user,"RENAMED");
             return true;
         });
     }
@@ -358,7 +381,10 @@ public class AccountSharing {
                 throw missing();
             var q=EncryptedFolderPlan.member(db,root,Map.of(b.file(),EncryptedFolderPlan.version(m.getEncryption())),b.file());
             if(!transactions.touchParent(owner,root.getId()))throw missing();
-            db.updateFirst(q,new Update().set("encryptedFolderKeys."+root.getId(),b.channelKey()),Media.class);
+            if(EncryptedFolderPlan.channel(m,root.getId())==null) {
+                db.updateFirst(q,new Update().set("encryptedFolderKeys."+root.getId(),b.channelKey()),Media.class);
+                EncryptedHistory.fileEvent(db,clock.instant(),m,owner,"SYNCED");
+            }
             return true;
         });
     }
@@ -366,6 +392,14 @@ public class AccountSharing {
     record Editor(String owner,Folder root,Media media,String keyId) {}
     Editor editor(String actor,String token,String grant,String file,String expected) {
         require(actor!=null && VaultService.validId(file));
+        // Owners can stage a new version only against an existing file in their own account.
+        if("owner".equals(grant) && token==null && expected!=null) {
+            var own=db.findOne(query(where("userId").is(actor).and("trashId").is(null)
+                    .and("encryption.fileId").is(file)),Media.class);
+            if(own==null || !actor.equals(own.getUserId()) || own.getEncryption()==null)throw missing();
+            if(!expected.equals(own.getEncryption().metadata()))throw new ResponseStatusException(CONFLICT);
+            return new Editor(actor,null,own,own.getEncryption().keyId());
+        }
         var c=credential(grant,token==null?actor:null,token);
         var root=db.findOne(projection(allowed(c,true)),Folder.class);
         Media media;
